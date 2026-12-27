@@ -9,6 +9,7 @@ import com.weatherstation.render.WeatherPalettes
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
  * Orchestrates the fixed 10-step diorama render pipeline with layout caching and hard viewport clipping.
@@ -19,6 +20,40 @@ class DioramaCompositor(private val viewBearingDeg: Float = 0f) {
     private var cachedW: Int = -1
     private var cachedH: Int = -1
     private var cachedLayout: DioramaLayout? = null
+    private val litColors = IntArray(WeatherPalettes.SLOT_COUNT)
+
+    private fun illuminatePalette(palette: WeatherPalette, state: SceneState): WeatherPalette {
+        if (palette.id != WeatherPalettes.WORKSHOP_DAY.id || state.isNight) return palette
+        val elev = (0.55f + 0.45f * sin(state.sunFrac.coerceIn(0f, 1f) * PI).toFloat()).coerceIn(0.45f, 1f)
+        val cloudFactor = if (state.precipKind == PrecipKind.STORM) 0.52f else (1f - (state.cloudPct / 100f) * 0.26f)
+        val daylight = (elev * cloudFactor).coerceIn(0f, 1f)
+
+        System.arraycopy(palette.colors, 0, litColors, 0, WeatherPalettes.SLOT_COUNT)
+        fun lift(slot: Int, dayHex: Int) {
+            litColors[slot] = PixelBuffer.blendColor(palette.colors[slot], dayHex, daylight)
+        }
+        lift(WeatherPalettes.HORIZON_FAR, 0xFF5E738E.toInt())
+        lift(WeatherPalettes.CLOUD_DARK, 0xFF8FA0B4.toInt())
+        lift(WeatherPalettes.CLOUD_LIGHT, 0xFFDCE6F0.toInt())
+        lift(WeatherPalettes.STRUCT_DARK, 0xFF535E73.toInt())
+        lift(WeatherPalettes.STRUCT_MID, 0xFF76839B.toInt())
+        lift(WeatherPalettes.STRUCT_LIGHT, 0xFFA8B5CA.toInt())
+        lift(WeatherPalettes.NATURE_DARK, 0xFF2F5E3F.toInt())
+        lift(WeatherPalettes.NATURE_MID, 0xFF4E8C5B.toInt())
+        lift(WeatherPalettes.NATURE_LIGHT, 0xFF8ED48A.toInt())
+        lift(WeatherPalettes.TERRAIN_DARK, 0xFF495264.toInt())
+        lift(WeatherPalettes.TERRAIN_LIGHT, 0xFF6E798E.toInt())
+        lift(WeatherPalettes.WATER, 0xFF5ABAE0.toInt())
+        lift(WeatherPalettes.WATER_HI, 0xFFD4F2FC.toInt())
+
+        if ((state.sunFrac < 0.14f || state.sunFrac > 0.86f) && state.cloudPct < 70) {
+            val gold = 0xFFE89E68.toInt()
+            litColors[WeatherPalettes.CLOUD_LIGHT] = PixelBuffer.blendColor(litColors[WeatherPalettes.CLOUD_LIGHT], gold, 0.26f)
+            litColors[WeatherPalettes.STRUCT_LIGHT] = PixelBuffer.blendColor(litColors[WeatherPalettes.STRUCT_LIGHT], gold, 0.26f)
+            litColors[WeatherPalettes.HORIZON_FAR] = PixelBuffer.blendColor(litColors[WeatherPalettes.HORIZON_FAR], gold, 0.26f)
+        }
+        return WeatherPalette(palette.id, palette.displayName, litColors)
+    }
 
     fun layoutFor(scene: DioramaScene, width: Int, height: Int): DioramaLayout {
         val cur = cachedLayout
@@ -56,7 +91,10 @@ class DioramaCompositor(private val viewBearingDeg: Float = 0f) {
             flashIntensity = flash,
             snowCover = snap.snowCover,
             probeLive = snap.primarySource == "probe" && !snap.staleOverride,
-            stale = snap.staleOverride
+            stale = snap.staleOverride,
+            tempC = snap.tempC.toFloat(),
+            gustKmh = snap.gustKmh.toFloat(),
+            windDeg = snap.windDeg
         )
     }
 
@@ -70,28 +108,29 @@ class DioramaCompositor(private val viewBearingDeg: Float = 0f) {
     ) {
         val layout = layoutFor(scene, buf.width, height)
         val state = buildSceneState(snap, animTimeSec)
+        val litPalette = illuminatePalette(palette, state)
 
         buf.setClip(0, 0, layout.width, layout.height)
         try {
             // 1. Sky & celestials
-            AtmosphereRenderer.drawSkyAndCelestials(buf, palette, layout, state)
+            AtmosphereRenderer.drawSkyAndCelestials(buf, litPalette, layout, state)
             // 2. Back clouds
-            AtmosphereRenderer.drawBackClouds(buf, palette, layout, state)
+            AtmosphereRenderer.drawBackClouds(buf, litPalette, layout, state)
             // 3. Horizon silhouette
-            scene.drawHorizon(buf, palette, layout, state)
+            scene.drawHorizon(buf, litPalette, layout, state)
             // 4. Back precipitation layer
-            AtmosphereRenderer.drawBackParticles(buf, palette, layout, state)
+            AtmosphereRenderer.drawBackParticles(buf, litPalette, layout, state)
             // 5. Primary midground
-            scene.drawMidground(buf, palette, layout, state)
+            scene.drawMidground(buf, litPalette, layout, state)
             // 6. Shared station hardware props
-            InstrumentProps.draw(buf, palette, layout, state)
+            InstrumentProps.draw(buf, litPalette, layout, state)
             // 7. Shared reactive actors
-            ActorRenderer.draw(buf, palette, layout, state)
+            ActorRenderer.draw(buf, litPalette, layout, state)
             // 8. Foreground shelter/overhang mask
-            scene.drawForeground(buf, palette, layout, state)
+            scene.drawForeground(buf, litPalette, layout, state)
             // 9. Front precipitation + splashes + fog
-            AtmosphereRenderer.drawFrontParticlesAndFog(buf, palette, layout, state, scene)
-            // 10. High-contrast outlined HUD overlays
+            AtmosphereRenderer.drawFrontParticlesAndFog(buf, litPalette, layout, state, scene)
+            // 10. High-contrast outlined HUD overlays (uses unshifted base palette for crisp legibility)
             drawHud(buf, palette, layout, snap)
         } finally {
             buf.resetClip()

@@ -22,14 +22,8 @@ import kotlin.math.sin
  */
 object ChartRenderer {
 
-    private fun blendColor(base: Int, tint: Int, alpha: Float): Int {
-        val a = alpha.coerceIn(0f, 1f)
-        val inv = 1f - a
-        val r = (((base ushr 16) and 0xFF) * inv + ((tint ushr 16) and 0xFF) * a).roundToInt().coerceIn(0, 255)
-        val g = (((base ushr 8) and 0xFF) * inv + ((tint ushr 8) and 0xFF) * a).roundToInt().coerceIn(0, 255)
-        val b = ((base and 0xFF) * inv + (tint and 0xFF) * a).roundToInt().coerceIn(0, 255)
-        return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
-    }
+    private fun blendColor(base: Int, tint: Int, alpha: Float): Int =
+        PixelBuffer.blendColor(base, tint, alpha)
 
     private data class ThermalStop(val tempC: Double, val core: Int, val hi: Int)
 

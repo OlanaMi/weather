@@ -79,6 +79,7 @@ class WeatherStationView(context: Context) : View(context) {
         private set
 
     var onSkyTap: (() -> Unit)? = null
+    var onModeChanged: ((Mode) -> Unit)? = null
     var onRequestHistory: ((HistoryWindow) -> Unit)? = null
 
     private var running = false
@@ -107,6 +108,7 @@ class WeatherStationView(context: Context) : View(context) {
             lastDetailInteractionMs = SystemClock.elapsedRealtime()
             ensureHistoryRequested(activeWindow)
         }
+        onModeChanged?.invoke(newMode)
         removeCallbacks(frameRunnable)
         invalidate()
         scheduleNextTick()
@@ -194,7 +196,7 @@ class WeatherStationView(context: Context) : View(context) {
                     ensureHistoryRequested(tappedTab)
                     invalidate()
                 } else {
-                    onSkyTap?.invoke()
+                    setMode(Mode.SPLIT)
                 }
             }
         }

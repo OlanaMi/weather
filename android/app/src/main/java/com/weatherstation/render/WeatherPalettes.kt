@@ -191,6 +191,37 @@ class PixelBuffer(val width: Int, val height: Int) {
         pixels[y * width + x] = argb
     }
 
+    fun blendPixel(x: Int, y: Int, tintArgb: Int, alpha: Float) {
+        if (x < clipLeft || x >= clipRight || y < clipTop || y >= clipBottom) return
+        if ((tintArgb ushr 24) == 0 || alpha <= 0f) return
+        val idx = y * width + x
+        pixels[idx] = blendColor(pixels[idx], tintArgb, alpha)
+    }
+
+    fun blendRect(x: Int, y: Int, w: Int, h: Int, tintArgb: Int, alpha: Float) {
+        if (w <= 0 || h <= 0 || (tintArgb ushr 24) == 0 || alpha <= 0f) return
+        val x0 = x.coerceAtLeast(clipLeft)
+        val y0 = y.coerceAtLeast(clipTop)
+        val x1 = (x + w).coerceAtMost(clipRight)
+        val y1 = (y + h).coerceAtMost(clipBottom)
+        if (x0 >= x1 || y0 >= y1) return
+        val a = alpha.coerceIn(0f, 1f)
+        val inv = 1f - a
+        val tr = ((tintArgb ushr 16) and 0xFF) * a
+        val tg = ((tintArgb ushr 8) and 0xFF) * a
+        val tb = (tintArgb and 0xFF) * a
+        for (row in y0 until y1) {
+            val rowStart = row * width
+            for (col in x0 until x1) {
+                val base = pixels[rowStart + col]
+                val r = (((base ushr 16) and 0xFF) * inv + tr).roundToInt().coerceIn(0, 255)
+                val g = (((base ushr 8) and 0xFF) * inv + tg).roundToInt().coerceIn(0, 255)
+                val b = ((base and 0xFF) * inv + tb).roundToInt().coerceIn(0, 255)
+                pixels[rowStart + col] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+            }
+        }
+    }
+
     fun getPixel(x: Int, y: Int): Int {
         if (x < 0 || x >= width || y < 0 || y >= height) return 0
         return pixels[y * width + x]
@@ -273,6 +304,17 @@ class PixelBuffer(val width: Int, val height: Int) {
                     setPixel(cx + dx, y, argb)
                 }
             }
+        }
+    }
+
+    companion object {
+        fun blendColor(base: Int, tint: Int, alpha: Float): Int {
+            val a = alpha.coerceIn(0f, 1f)
+            val inv = 1f - a
+            val r = (((base ushr 16) and 0xFF) * inv + ((tint ushr 16) and 0xFF) * a).roundToInt().coerceIn(0, 255)
+            val g = (((base ushr 8) and 0xFF) * inv + ((tint ushr 8) and 0xFF) * a).roundToInt().coerceIn(0, 255)
+            val b = ((base and 0xFF) * inv + (tint and 0xFF) * a).roundToInt().coerceIn(0, 255)
+            return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
         }
     }
 }

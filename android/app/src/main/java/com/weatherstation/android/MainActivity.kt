@@ -86,6 +86,12 @@ class MainActivity : Activity(), SensorEventListener {
             palette = WeatherPalettes.byId(paletteId)
             scene = DioramaRegistry.byId(sceneId)
             onSkyTap = { toggleControlBar() }
+            onModeChanged = { m ->
+                if (m == WeatherStationView.Mode.DETAIL) {
+                    mainHandler.removeCallbacks(hideBarRunnable)
+                    controlBar.visibility = View.GONE
+                }
+            }
             onRequestHistory = { win -> fetchHistory(win) }
         }
 
@@ -250,6 +256,11 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     private fun toggleControlBar() {
+        if (stationView.mode != WeatherStationView.Mode.SPLIT) {
+            mainHandler.removeCallbacks(hideBarRunnable)
+            controlBar.visibility = View.GONE
+            return
+        }
         if (controlBar.visibility == View.VISIBLE) {
             controlBar.visibility = View.GONE
             mainHandler.removeCallbacks(hideBarRunnable)

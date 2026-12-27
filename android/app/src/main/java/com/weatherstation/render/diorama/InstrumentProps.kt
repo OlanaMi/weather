@@ -7,10 +7,12 @@ import com.weatherstation.render.WeatherPalettes
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
- * Shared weather station hardware props (consistent visual semantics across every diorama).
- * Scenes only supply anchor points in [DioramaLayout].
+ * Shared weather station hardware props (consistent visual semantics across every diorama):
+ * - Mast with Stevenson gill shield, heartbeat LED, spinning 3-cup anemometer, and wind/gust-driven striped windsock.
+ * - Rain gauge with live precipitation fill level.
  */
 object InstrumentProps {
     fun draw(
@@ -40,7 +42,8 @@ object InstrumentProps {
         val shield = palette.colorAt(WeatherPalettes.SNOW)
         val outline = palette.colorAt(WeatherPalettes.OUTLINE)
 
-        // Base flange & vertical pole
+        // Ground shadow, base flange & vertical pole
+        buf.blendRect(x - 10, baseY, 22, 3, outline, 0.28f)
         buf.fillRect(x - 6, baseY - 3, 14, 3, md)
         buf.fillRect(x - 8, baseY - 1, 18, 1, dk)
         buf.fillRect(x, topY, 3, mastH, lt)
@@ -67,6 +70,28 @@ object InstrumentProps {
             else -> palette.colorAt(WeatherPalettes.WATER)
         }
         buf.fillRect(x, sy + 7, 3, 3, ledColor)
+
+        // Cross-arm + striped windsock driven by windX, windKmh, and gustKmh
+        val sockY = topY + 14
+        val dir = if (state.windX >= 0f) 1 else -1
+        val armX0 = if (dir > 0) x + 3 else x - 9
+        buf.fillRect(armX0, sockY, 6, 2, md)
+        val sockStartX = if (dir > 0) x + 9 else x - 9
+        val strength = (state.windKmh / 35f).coerceIn(0f, 1f)
+        val gustFlutter = if (state.gustKmh >= 18f) 1.5f else 0.7f
+        val alertCol = palette.colorAt(WeatherPalettes.ALERT)
+        val stripeCol = palette.colorAt(WeatherPalettes.SNOW)
+        val sockLen = 14
+        for (i in 0 until sockLen) {
+            val frac = i.toFloat() / sockLen
+            val sx = sockStartX + dir * i
+            val droop = ((1f - strength) * frac * frac * 9f).roundToInt()
+            val wave = (sin(state.animTimeSec * (3.5f + strength * 7f) - i * 0.55f) * (frac * gustFlutter)).roundToInt()
+            val h = ((5 - (frac * 3f).roundToInt())).coerceAtLeast(2)
+            val cy = sockY + droop + wave
+            val col = if ((i / 3) % 2 == 0) alertCol else stripeCol
+            buf.fillRect(sx, cy, 1, h, col)
+        }
 
         // Spinning 3-cup anemometer driven by windKmh
         val spinSpeed = (0.8f + state.windKmh * 0.25f).coerceAtMost(14f)
@@ -100,7 +125,8 @@ object InstrumentProps {
         val lt = palette.colorAt(WeatherPalettes.STRUCT_LIGHT)
         val water = palette.colorAt(WeatherPalettes.WATER)
 
-        // Small pedestal + funnel cylinder
+        // Ground shadow, pedestal & funnel cylinder
+        buf.blendRect(x - 6, baseY, 12, 2, outline, 0.26f)
         buf.fillRect(x - 5, baseY - 14, 10, 14, outline)
         buf.fillRect(x - 4, baseY - 13, 8, 12, md)
         buf.fillRect(x - 6, baseY - 16, 12, 3, lt)

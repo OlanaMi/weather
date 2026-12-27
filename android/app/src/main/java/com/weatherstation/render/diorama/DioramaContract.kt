@@ -6,6 +6,8 @@ import com.weatherstation.render.WeatherPalette
 
 enum class SurfaceKind { SOLID, ROOF, WATER, NONE }
 
+enum class ActorStyle { WORKER, GARDENER }
+
 data class SurfaceHit(val y: Int, val kind: SurfaceKind)
 
 data class Point(val x: Int, val y: Int)
@@ -34,7 +36,10 @@ data class SceneState(
     val flashIntensity: Float,  // 0f..1f
     val snowCover: Float,       // 0f..1f
     val probeLive: Boolean,
-    val stale: Boolean
+    val stale: Boolean,
+    val tempC: Float = 12f,
+    val gustKmh: Float = 0f,
+    val windDeg: Int = 0
 )
 
 /**
@@ -51,7 +56,8 @@ data class DioramaLayout(
     val petShelterAnchor: Point?,
     val shelterBounds: Rect?,
     val heroHudRect: Rect,
-    val clockHudRect: Rect
+    val clockHudRect: Rect,
+    val actorStyle: ActorStyle = ActorStyle.WORKER
 )
 
 /**

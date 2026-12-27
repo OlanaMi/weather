@@ -35,14 +35,24 @@ class DioramaContractTest {
                     assertTrue("${scene.id} rainHitAt($x)", hit.y in 0..h)
                 }
 
-                // Render with hard clip and verify compositor never writes outside diorama height.
-                val buf = PixelBuffer(640, h + 136)
-                buf.clear(0x11223344)
-                compositor.render(buf, WeatherPalettes.WORKSHOP_DAY, scene, snap, h, animTimeSec = 1.5f)
-                assertTrue(
-                    "${scene.id} must not bleed past clip height $h",
-                    buf.getPixel(320, h + 10) == 0x11223344
+                // Render across diverse weather regimes and verify compositor never writes outside diorama height.
+                val regimes = listOf(
+                    snap,
+                    snap.copy(tempC = -4.0, weatherCode = 0, isNight = true, cloudPct = 10, windKmh = 6.0, gustKmh = 10.0),
+                    snap.copy(tempC = 18.5, weatherCode = 0, isNight = true, cloudPct = 12, windKmh = 5.0, gustKmh = 8.0),
+                    snap.copy(tempC = 14.0, weatherCode = 2, isNight = false, sunFrac = 0.08f, cloudPct = 40, windKmh = 26.0, gustKmh = 38.0),
+                    snap.copy(tempC = 6.0, weatherCode = 95, isNight = false, sunFrac = 0.5f, cloudPct = 95, windKmh = 34.0, gustKmh = 52.0)
                 )
+                for ((idx, reg) in regimes.withIndex()) {
+                    val buf = PixelBuffer(640, h + 136)
+                    buf.clear(0x11223344)
+                    val pal = if (idx == 0) WeatherPalettes.WORKSHOP_DAY else WeatherPalettes.ALL[idx % WeatherPalettes.ALL.size]
+                    compositor.render(buf, pal, scene, reg, h, animTimeSec = 1.5f + idx * 12f)
+                    assertTrue(
+                        "${scene.id} regime $idx must not bleed past clip height $h",
+                        buf.getPixel(320, h + 10) == 0x11223344
+                    )
+                }
             }
         }
     }
