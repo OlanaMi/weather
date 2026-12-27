@@ -150,35 +150,52 @@ class SplitViewRenderer(
         val ry2 = midRy + 1
         val cellH2 = deckY + deckH - ry2
 
-        // Snapshot 1 (top-left): Yesterday range + delta vs now
+        // Snapshot 1 (top-left): Yesterday delta vs now (main bar readout) + range footer
         BitmapFonts.drawText(buf, snap.yestLabel ?: "YEST", rx + 8, ry1 + 7, textDim)
-        val yLo = snap.yestMinC
-        val yHi = snap.yestMaxC
-        if (yLo != null && yHi != null) {
-            val rStr = "${yLo.roundToInt()}°..${yHi.roundToInt()}°"
-            val rScale = if (BitmapFonts.measure(rStr, 2) <= cellW1 - 14) 2 else 1
-            BitmapFonts.drawText(
-                buf,
-                rStr,
-                rx + cellW1 / 2,
-                ry1 + (if (rScale == 2) 25 else 28),
-                text,
-                scale = rScale,
-                align = BitmapFonts.Align.CENTER
+        BitmapFonts.drawText(buf, "VS NOW", rx + cellW1 - 8, ry1 + 7, textDim, align = BitmapFonts.Align.RIGHT)
+        val yd = snap.yestDeltaC
+        if (yd != null) {
+            val ydStr = "${BitmapFonts.formatSignedOneDecimal(yd)}°"
+            val ydCol = deltaTempColor(palette, yd)
+            BitmapFonts.drawSegString(
+                buf = buf,
+                str = ydStr,
+                x = rx + cellW1 / 2,
+                y = ry1 + 23,
+                color = ydCol,
+                digitW = 9,
+                digitH = 15,
+                thick = 2,
+                gap = 3,
+                align = BitmapFonts.Align.CENTER,
+                outlineColor = 0
             )
         } else {
             BitmapFonts.drawText(buf, "--", rx + cellW1 / 2, ry1 + 27, textDim, align = BitmapFonts.Align.CENTER)
         }
-        val ydStr = snap.yestDeltaC?.let { "Δ ${BitmapFonts.formatSignedOneDecimal(it)}° NOW" } ?: "PREV DAY"
-        BitmapFonts.drawText(buf, ydStr, rx + 8, ry1 + cellH1 - 13, textDim)
+        val yLo = snap.yestMinC
+        val yHi = snap.yestMaxC
+        val yrStr = if (yLo != null && yHi != null) "RANGE ${yLo.roundToInt()}°..${yHi.roundToInt()}°" else "PREV DAY"
+        BitmapFonts.drawText(buf, yrStr, rx + 8, ry1 + cellH1 - 13, textDim)
 
         // Snapshot 2 (top-right): Wind compass + speed + gust
         BitmapFonts.drawText(buf, "WIND", rx2 + 8, ry1 + 7, textDim)
         BitmapFonts.drawText(buf, snap.windDir, rx2 + cellW2 - 8, ry1 + 7, hi, align = BitmapFonts.Align.RIGHT)
         ChartRenderer.drawWindCompass(buf, rx2 + 22, ry1 + 36, 12, snap.windDeg, palette)
-        BitmapFonts.drawText(buf, "${snap.windKmh.roundToInt()}", rx2 + 42, ry1 + 23, text, scale = 2)
-        BitmapFonts.drawText(buf, "KM/H", rx2 + 42, ry1 + 39, textDim)
-        BitmapFonts.drawText(buf, "GUST ${snap.gustKmh.roundToInt()}", rx2 + 42, ry1 + 49, textDim)
+        BitmapFonts.drawSegString(
+            buf = buf,
+            str = "${snap.windKmh.roundToInt()}",
+            x = rx2 + 42,
+            y = ry1 + 21,
+            color = text,
+            digitW = 9,
+            digitH = 15,
+            thick = 2,
+            gap = 3,
+            outlineColor = 0
+        )
+        BitmapFonts.drawText(buf, "KM/H", rx2 + 42, ry1 + 40, textDim)
+        BitmapFonts.drawText(buf, "GUST ${snap.gustKmh.roundToInt()}", rx2 + 42, ry1 + 50, textDim)
 
         // Snapshot 3 (bottom-left): Barometer Option C (Trend + Meaning)
         val d3 = snap.baroDelta3h
@@ -226,12 +243,23 @@ class SplitViewRenderer(
 
         // Snapshot 4 (bottom-right): Humidity + Dew Point + Rain onset cue
         BitmapFonts.drawText(buf, "HUMIDITY", rx2 + 8, ry2 + 7, textDim)
-        BitmapFonts.drawText(buf, "${snap.rhPct}%", rx2 + 8, ry2 + 25, text, scale = 2)
+        BitmapFonts.drawSegString(
+            buf = buf,
+            str = "${snap.rhPct}%",
+            x = rx2 + 8,
+            y = ry2 + 23,
+            color = text,
+            digitW = 9,
+            digitH = 15,
+            thick = 2,
+            gap = 3,
+            outlineColor = 0
+        )
         BitmapFonts.drawText(
             buf,
             "DP ${snap.dewPointC.roundToInt()}°",
             rx2 + cellW2 - 8,
-            ry2 + 32,
+            ry2 + 31,
             textDim,
             align = BitmapFonts.Align.RIGHT
         )
@@ -240,6 +268,37 @@ class SplitViewRenderer(
     }
 
     private data class BaroCue(val headline: String, val sub: String, val arrowKind: String, val tone: Int)
+
+    private fun deltaTempColor(palette: WeatherPalette, deltaC: Double): Int {
+        if (palette.id != WeatherPalettes.WORKSHOP_DAY.id) {
+            return when {
+                deltaC <= -0.5 -> palette.colorAt(WeatherPalettes.WATER_HI)
+                deltaC >= 3.0 -> palette.colorAt(WeatherPalettes.ALERT)
+                deltaC >= 0.5 -> palette.colorAt(WeatherPalettes.GLOW_CORE)
+                else -> palette.colorAt(WeatherPalettes.TEXT)
+            }
+        }
+        val stops = listOf(
+            -6.0 to 0xFF4D96E6.toInt(),
+            -3.0 to 0xFF4FA8C8.toInt(),
+            -1.0 to 0xFF5EC8BE.toInt(),
+            0.0 to palette.colorAt(WeatherPalettes.TEXT),
+            1.0 to 0xFFF5C25C.toInt(),
+            3.0 to 0xFFF2992E.toInt(),
+            6.0 to 0xFFE85D4A.toInt()
+        )
+        if (deltaC <= stops.first().first) return stops.first().second
+        if (deltaC >= stops.last().first) return stops.last().second
+        for (i in 0 until stops.lastIndex) {
+            val (t0, c0) = stops[i]
+            val (t1, c1) = stops[i + 1]
+            if (deltaC in t0..t1) {
+                val frac = ((deltaC - t0) / (t1 - t0)).toFloat()
+                return PixelBuffer.blendColor(c0, c1, frac)
+            }
+        }
+        return stops.last().second
+    }
 
     private fun formatSignedInt(value: Double): String {
         val r = value.roundToInt()

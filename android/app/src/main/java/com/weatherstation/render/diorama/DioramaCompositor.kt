@@ -162,24 +162,27 @@ class DioramaCompositor(private val viewBearingDeg: Float = 0f) {
         val tHi = snap.tomMaxC
         if (tLo != null && tHi != null) {
             val divX = endX + 6
-            buf.fillRect(divX, hero.top + 6, 1, 28, palette.colorAt(WeatherPalettes.STRUCT_LIGHT))
+            buf.fillRect(divX, hero.top + 6, 1, 30, palette.colorAt(WeatherPalettes.STRUCT_LIGHT))
             BitmapFonts.drawText(
                 buf,
                 snap.tomLabel ?: "TOM",
                 divX + 7,
-                hero.top + 8,
+                hero.top + 7,
                 textDim,
                 scale = 1,
                 outlineColor = outline
             )
             val rangeStr = "${tLo.roundToInt()}°..${tHi.roundToInt()}°"
-            BitmapFonts.drawText(
-                buf,
-                rangeStr,
-                divX + 7,
-                hero.top + 20,
-                text,
-                scale = 1,
+            BitmapFonts.drawSegString(
+                buf = buf,
+                str = rangeStr,
+                x = divX + 7,
+                y = hero.top + 19,
+                color = text,
+                digitW = 7,
+                digitH = 14,
+                thick = 2,
+                gap = 2,
                 outlineColor = outline
             )
         }

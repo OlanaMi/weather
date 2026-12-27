@@ -374,6 +374,151 @@ object BitmapFonts {
         return startX
     }
 
+    /** Measure pixel width of a compact solid-core 7-segment string. */
+    fun measureSegString(str: String, digitW: Int = 8, thick: Int = 2, gap: Int = 3): Int {
+        var totalW = 0
+        for (i in str.indices) {
+            val ch = str[i]
+            val cw = segCharWidth(ch, digitW, thick)
+            if (cw <= 0) continue
+            totalW += cw
+            if (i < str.lastIndex) {
+                totalW += if (ch == '.' && str[i + 1] == '.') 1 else gap
+            }
+        }
+        return totalW
+    }
+
+    /**
+     * Draw compact numeric/symbol strings using crisp disjoint solid-core 2px 7-segment bars.
+     * Supports 0-9, '-', '+', '.', ':', '°', '%', and ' '.
+     * Passes outlineColor = 0 inside dark deck cells for clean unoutlined bars.
+     */
+    fun drawSegString(
+        buf: PixelBuffer,
+        str: String,
+        x: Int,
+        y: Int,
+        color: Int,
+        digitW: Int = 8,
+        digitH: Int = 14,
+        thick: Int = 2,
+        gap: Int = 3,
+        align: Align = Align.LEFT,
+        outlineColor: Int = 0
+    ): Int {
+        val totalW = measureSegString(str, digitW, thick, gap)
+        var cx = when (align) {
+            Align.LEFT -> x
+            Align.CENTER -> x - totalW / 2
+            Align.RIGHT -> x - totalW
+        }
+        val hasOutline = (outlineColor ushr 24) != 0
+        val midY = (digitH - thick) / 2
+        val endPad = thick
+        val hLen = (digitW - endPad * 2).coerceAtLeast(2)
+        val vTopLen = (midY - endPad).coerceAtLeast(2)
+        val vBotY = midY + thick
+        val vBotLen = (digitH - endPad - vBotY).coerceAtLeast(2)
+
+        for (i in str.indices) {
+            val ch = str[i]
+            val cw = segCharWidth(ch, digitW, thick)
+            if (cw <= 0) continue
+            when (ch) {
+                ' ' -> Unit
+                '.' -> {
+                    val dy = y + digitH - thick
+                    if (hasOutline) buf.fillRect(cx - 1, dy - 1, thick + 2, thick + 2, outlineColor)
+                    buf.fillRect(cx, dy, thick, thick, color)
+                }
+                ':' -> {
+                    val topY = y + 3
+                    val botY = y + digitH - 3 - thick
+                    if (hasOutline) {
+                        buf.fillRect(cx - 1, topY - 1, thick + 2, thick + 2, outlineColor)
+                        buf.fillRect(cx - 1, botY - 1, thick + 2, thick + 2, outlineColor)
+                    }
+                    buf.fillRect(cx, topY, thick, thick, color)
+                    buf.fillRect(cx, botY, thick, thick, color)
+                }
+                '-' -> {
+                    if (hasOutline) buf.fillRect(cx - 1, y + midY - 1, cw + 2, thick + 2, outlineColor)
+                    buf.fillRect(cx, y + midY, cw, thick, color)
+                }
+                '+' -> {
+                    val crossMid = cx + (cw - thick) / 2
+                    val armY = y + midY - (cw - thick) / 2
+                    if (hasOutline) {
+                        buf.fillRect(cx - 1, y + midY - 1, cw + 2, thick + 2, outlineColor)
+                        buf.fillRect(crossMid - 1, armY - 1, thick + 2, cw + 2, outlineColor)
+                    }
+                    buf.fillRect(cx, y + midY, cw, thick, color)
+                    buf.fillRect(crossMid, armY, thick, cw, color)
+                }
+                '°' -> {
+                    if (hasOutline) buf.fillRect(cx - 1, y - 1, 6, 6, outlineColor)
+                    buf.fillRect(cx, y, 4, 1, color)
+                    buf.fillRect(cx, y + 3, 4, 1, color)
+                    buf.fillRect(cx, y + 1, 1, 2, color)
+                    buf.fillRect(cx + 3, y + 1, 1, 2, color)
+                }
+                '%' -> {
+                    val x0 = cx
+                    val y0 = y + 1
+                    val x1 = cx + 5
+                    val y1 = y + digitH - 4
+                    if (hasOutline) {
+                        buf.fillRect(x0 - 1, y0 - 1, 5, 5, outlineColor)
+                        buf.fillRect(x1 - 1, y1 - 1, 5, 5, outlineColor)
+                        buf.drawLine(cx + 6, y + 1, cx + 1, y + digitH - 2, outlineColor)
+                        buf.drawLine(cx + 7, y + 1, cx + 2, y + digitH - 2, outlineColor)
+                    }
+                    buf.drawLine(cx + 6, y + 1, cx + 1, y + digitH - 2, color)
+                    buf.drawLine(cx + 7, y + 1, cx + 2, y + digitH - 2, color)
+                    buf.fillRect(x0, y0, 3, 1, color)
+                    buf.fillRect(x0, y0 + 2, 3, 1, color)
+                    buf.fillRect(x0, y0 + 1, 1, 1, color)
+                    buf.fillRect(x0 + 2, y0 + 1, 1, 1, color)
+                    buf.fillRect(x1, y1, 3, 1, color)
+                    buf.fillRect(x1, y1 + 2, 3, 1, color)
+                    buf.fillRect(x1, y1 + 1, 1, 1, color)
+                    buf.fillRect(x1 + 2, y1 + 1, 1, 1, color)
+                }
+                else -> {
+                    val mask = SEG_MASKS[ch]
+                    if (mask != null) {
+                        val bars = ArrayList<SegBar>(7)
+                        if ((mask and (1 shl 0)) != 0) bars.add(SegBar(cx + endPad, y, hLen, thick, true))
+                        if ((mask and (1 shl 1)) != 0) bars.add(SegBar(cx + digitW - thick, y + endPad, thick, vTopLen, false))
+                        if ((mask and (1 shl 2)) != 0) bars.add(SegBar(cx + digitW - thick, y + vBotY, thick, vBotLen, false))
+                        if ((mask and (1 shl 3)) != 0) bars.add(SegBar(cx + endPad, y + digitH - thick, hLen, thick, true))
+                        if ((mask and (1 shl 4)) != 0) bars.add(SegBar(cx, y + vBotY, thick, vBotLen, false))
+                        if ((mask and (1 shl 5)) != 0) bars.add(SegBar(cx, y + endPad, thick, vTopLen, false))
+                        if ((mask and (1 shl 6)) != 0) bars.add(SegBar(cx + endPad, y + midY, hLen, thick, true))
+                        if (hasOutline) {
+                            for (b in bars) buf.fillRect(b.x - 1, b.y - 1, b.w + 2, b.h + 2, outlineColor)
+                        }
+                        for (b in bars) buf.fillRect(b.x, b.y, b.w, b.h, color)
+                    }
+                }
+            }
+            cx += cw + if (i < str.lastIndex && ch == '.' && str[i + 1] == '.') 1 else gap
+        }
+        return cx
+    }
+
+    private fun segCharWidth(ch: Char, digitW: Int, thick: Int): Int = when (ch) {
+        in '0'..'9' -> digitW
+        '-' -> (digitW - 2).coerceAtLeast(4)
+        '+' -> (digitW - 1).coerceAtLeast(5)
+        '.', ':' -> thick
+        '°' -> 4
+        '%' -> 8
+        ' ' -> (digitW / 2).coerceAtLeast(3)
+        else -> 0
+    }
+
     /**
      * Native 1px-resolution 11x19 chamfered industrial pixel font (2px strokes, clipped outer corners,
      * subtle top highlight, 2-pass 1px outline). Matches the precision look of the 7-segment display
