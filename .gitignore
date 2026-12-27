@@ -1,0 +1,22 @@
+# Android / Gradle
+local.properties
+android/.gradle/
+android/**/build/
+*.apk
+*.aab
+
+# Python / Backend
+__pycache__/
+*.pyc
+*.pyo
+backend/config.json
+*.db
+*.db-wal
+*.db-shm
+
+# IDE / OS
+.idea/
+.vscode/
+*.iml
+Thumbs.db
+.DS_Store

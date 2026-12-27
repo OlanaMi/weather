@@ -1,0 +1,211 @@
+package com.weatherstation.render.diorama
+
+import com.weatherstation.core.PrecipKind
+import com.weatherstation.core.WeatherSnapshot
+import com.weatherstation.render.BitmapFonts
+import com.weatherstation.render.PixelBuffer
+import com.weatherstation.render.WeatherPalette
+import com.weatherstation.render.WeatherPalettes
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.roundToInt
+
+/**
+ * Orchestrates the fixed 10-step diorama render pipeline with layout caching and hard viewport clipping.
+ */
+class DioramaCompositor(private val viewBearingDeg: Float = 0f) {
+
+    private var cachedSceneId: String = ""
+    private var cachedW: Int = -1
+    private var cachedH: Int = -1
+    private var cachedLayout: DioramaLayout? = null
+
+    fun layoutFor(scene: DioramaScene, width: Int, height: Int): DioramaLayout {
+        val cur = cachedLayout
+        if (cur != null && cachedSceneId == scene.id && cachedW == width && cachedH == height) {
+            return cur
+        }
+        val built = scene.createLayout(width, height)
+        cachedSceneId = scene.id
+        cachedW = width
+        cachedH = height
+        cachedLayout = built
+        return built
+    }
+
+    fun buildSceneState(snap: WeatherSnapshot, animTimeSec: Float): SceneState {
+        // Project wind direction onto screen X axis so clouds, rain slant, and foliage sway agree.
+        val rad = ((snap.windDeg - viewBearingDeg) * PI) / 180.0
+        val dirSign = cos(rad - PI / 2.0).toFloat()
+        val windX = (snap.windKmh.toFloat() * 1.6f * (if (dirSign >= 0f) 1f else -1f)).coerceIn(-90f, 90f)
+        val flash = if (snap.precipKind == PrecipKind.STORM) {
+            val slot = (animTimeSec * 20f).toInt() % 110
+            if (slot in 0..2) 1.0f else if (slot in 3..5) 0.4f else 0f
+        } else 0f
+        return SceneState(
+            animTimeSec = animTimeSec,
+            windX = windX,
+            windKmh = snap.windKmh.toFloat(),
+            precipKind = snap.precipKind,
+            precipIntensity = snap.precipIntensity,
+            sunFrac = snap.sunFrac,
+            isNight = snap.isNight,
+            moonPhase = snap.moonPhase,
+            cloudPct = snap.cloudPct,
+            fogDensity = if (snap.isFoggy) 0.8f else 0f,
+            flashIntensity = flash,
+            snowCover = snap.snowCover,
+            probeLive = snap.primarySource == "probe" && !snap.staleOverride,
+            stale = snap.staleOverride
+        )
+    }
+
+    fun render(
+        buf: PixelBuffer,
+        palette: WeatherPalette,
+        scene: DioramaScene,
+        snap: WeatherSnapshot,
+        height: Int,
+        animTimeSec: Float
+    ) {
+        val layout = layoutFor(scene, buf.width, height)
+        val state = buildSceneState(snap, animTimeSec)
+
+        buf.setClip(0, 0, layout.width, layout.height)
+        try {
+            // 1. Sky & celestials
+            AtmosphereRenderer.drawSkyAndCelestials(buf, palette, layout, state)
+            // 2. Back clouds
+            AtmosphereRenderer.drawBackClouds(buf, palette, layout, state)
+            // 3. Horizon silhouette
+            scene.drawHorizon(buf, palette, layout, state)
+            // 4. Back precipitation layer
+            AtmosphereRenderer.drawBackParticles(buf, palette, layout, state)
+            // 5. Primary midground
+            scene.drawMidground(buf, palette, layout, state)
+            // 6. Shared station hardware props
+            InstrumentProps.draw(buf, palette, layout, state)
+            // 7. Shared reactive actors
+            ActorRenderer.draw(buf, palette, layout, state)
+            // 8. Foreground shelter/overhang mask
+            scene.drawForeground(buf, palette, layout, state)
+            // 9. Front precipitation + splashes + fog
+            AtmosphereRenderer.drawFrontParticlesAndFog(buf, palette, layout, state, scene)
+            // 10. High-contrast outlined HUD overlays
+            drawHud(buf, palette, layout, snap)
+        } finally {
+            buf.resetClip()
+        }
+    }
+
+    private fun drawHud(
+        buf: PixelBuffer,
+        palette: WeatherPalette,
+        layout: DioramaLayout,
+        snap: WeatherSnapshot
+    ) {
+        val outline = palette.colorAt(WeatherPalettes.OUTLINE)
+        val text = palette.colorAt(WeatherPalettes.TEXT)
+        val textDim = palette.colorAt(WeatherPalettes.TEXT_DIM)
+        val hero = layout.heroHudRect
+
+        val endX = BitmapFonts.drawHeroTemp(
+            buf = buf,
+            tempC = snap.tempC,
+            x = hero.left,
+            y = hero.top + 2,
+            palette = palette,
+            showUnit = true,
+            segColors = BitmapFonts.tempSegColors(palette, snap.tempC)
+        )
+
+        val tLo = snap.tomMinC
+        val tHi = snap.tomMaxC
+        if (tLo != null && tHi != null) {
+            val divX = endX + 6
+            buf.fillRect(divX, hero.top + 6, 1, 28, palette.colorAt(WeatherPalettes.STRUCT_LIGHT))
+            BitmapFonts.drawText(
+                buf,
+                snap.tomLabel ?: "TOM",
+                divX + 7,
+                hero.top + 8,
+                textDim,
+                scale = 1,
+                outlineColor = outline
+            )
+            val rangeStr = "${tLo.roundToInt()}°..${tHi.roundToInt()}°"
+            BitmapFonts.drawText(
+                buf,
+                rangeStr,
+                divX + 7,
+                hero.top + 20,
+                text,
+                scale = 1,
+                outlineColor = outline
+            )
+        }
+
+        BitmapFonts.drawText(
+            buf,
+            "FEELS LIKE ${BitmapFonts.formatOneDecimal(snap.feelsLikeC)}°",
+            hero.left,
+            hero.top + 48,
+            text,
+            scale = 1,
+            outlineColor = outline
+        )
+
+        BitmapFonts.drawText(
+            buf,
+            snap.conditionLabel,
+            hero.left,
+            hero.top + 61,
+            text,
+            scale = 1,
+            outlineColor = outline
+        )
+
+        // Subtle unboxed source indicator tucked in bottom-right of the diorama ground/parapet.
+        val badgeColor = when {
+            snap.staleOverride || snap.sourceBadge.startsWith("STALE") -> palette.colorAt(WeatherPalettes.ALERT)
+            snap.primarySource == "probe" -> palette.colorAt(WeatherPalettes.NATURE_LIGHT)
+            else -> textDim
+        }
+        BitmapFonts.drawText(
+            buf,
+            snap.sourceBadge,
+            layout.width - 8,
+            layout.height - 12,
+            badgeColor,
+            scale = 1,
+            align = BitmapFonts.Align.RIGHT,
+            outlineColor = outline
+        )
+
+        // Top-right HUD: native 11x19 industrial pixel date above crisp solid-core amber HH:MM.
+        val clk = layout.clockHudRect
+        val dateText = snap.todayLabel ?: ""
+        if (dateText.isNotEmpty()) {
+            BitmapFonts.drawDisplayText(
+                buf = buf,
+                text = dateText,
+                rightX = clk.right,
+                y = clk.top + 3,
+                color = text,
+                hiColor = palette.colorAt(WeatherPalettes.SNOW),
+                outlineColor = outline
+            )
+        }
+        BitmapFonts.drawSegTime(
+            buf = buf,
+            timeStr = snap.localTime,
+            rightX = clk.right,
+            y = clk.top + 27,
+            palette = palette,
+            digitW = 10,
+            digitH = 16,
+            thick = 2,
+            segColors = BitmapFonts.amberSegColors(palette)
+        )
+    }
+}
