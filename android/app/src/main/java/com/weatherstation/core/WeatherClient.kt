@@ -14,8 +14,8 @@ sealed class FetchResult<out T> {
  * Runs synchronously — always call from a background thread.
  */
 object WeatherClient {
-    private const val CONNECT_TIMEOUT_MS = 4_000
-    private const val READ_TIMEOUT_MS = 6_000
+    private const val CONNECT_TIMEOUT_MS = 5_000
+    private const val READ_TIMEOUT_MS = 8_000
 
     fun fetchSnapshot(baseUrl: String): FetchResult<WeatherSnapshot> {
         val url = normalizeBaseUrl(baseUrl) + "/api/snapshot"
@@ -63,6 +63,7 @@ object WeatherClient {
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS
                 useCaches = false
+                setRequestProperty("Accept-Encoding", "identity")
             }
             val code = conn.responseCode
             if (code !in 200..299) {
@@ -72,7 +73,7 @@ object WeatherClient {
                 FetchResult.Ok(body, body)
             }
         } catch (e: Exception) {
-            FetchResult.Error(e.message ?: "Network error")
+            FetchResult.Error("${e.javaClass.simpleName}: ${e.message ?: "Network error"}")
         } finally {
             conn?.disconnect()
         }

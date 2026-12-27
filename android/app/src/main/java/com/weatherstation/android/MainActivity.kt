@@ -13,6 +13,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
@@ -301,26 +302,32 @@ class MainActivity : Activity(), SensorEventListener {
         val url = serverUrl
         if (url.isBlank()) return
         ioPool.execute {
-            val result = WeatherClient.fetchSnapshot(url)
-            mainHandler.post {
-                when (result) {
-                    is FetchResult.Ok -> {
-                        lastGoodSnapMs = SystemClock.elapsedRealtime()
-                        stationView.snapshot = result.value
-                        savePref(KEY_CACHED_SNAPSHOT, result.rawJson)
-                        if (!prefetchedOnce) {
-                            prefetchedOnce = true
-                            for (win in HistoryWindow.values()) {
-                                fetchHistory(win)
+            try {
+                val result = WeatherClient.fetchSnapshot(url)
+                mainHandler.post {
+                    when (result) {
+                        is FetchResult.Ok -> {
+                            Log.d(TAG, "pollSnapshot ok: ${result.value.localTime}")
+                            lastGoodSnapMs = SystemClock.elapsedRealtime()
+                            stationView.snapshot = result.value
+                            savePref(KEY_CACHED_SNAPSHOT, result.rawJson)
+                            if (!prefetchedOnce) {
+                                prefetchedOnce = true
+                                for (win in HistoryWindow.values()) {
+                                    fetchHistory(win)
+                                }
+                            }
+                        }
+                        is FetchResult.SchemaMismatch, is FetchResult.Error -> {
+                            Log.w(TAG, "pollSnapshot failed: $result")
+                            if (lastGoodSnapMs > 0L && SystemClock.elapsedRealtime() - lastGoodSnapMs > STALE_MS) {
+                                stationView.snapshot = stationView.snapshot.copy(staleOverride = true)
                             }
                         }
                     }
-                    is FetchResult.SchemaMismatch, is FetchResult.Error -> {
-                        if (lastGoodSnapMs > 0L && SystemClock.elapsedRealtime() - lastGoodSnapMs > STALE_MS) {
-                            stationView.snapshot = stationView.snapshot.copy(staleOverride = true)
-                        }
-                    }
                 }
+            } catch (t: Throwable) {
+                Log.e(TAG, "pollSnapshot crash", t)
             }
         }
     }
@@ -334,16 +341,27 @@ class MainActivity : Activity(), SensorEventListener {
                 val res = WeatherClient.fetchHistory(url, window)
                 when (res) {
                     is FetchResult.Ok -> {
+                        Log.d(TAG, "fetchHistory($window) ok")
                         mainHandler.post { stationView.putHistory(res.value) }
                     }
                     is FetchResult.Error -> {
+                        Log.w(TAG, "fetchHistory($window) attempt=$attempt failed: $res")
+                        mainHandler.post { stationView.putHistoryError(window, res.message) }
                         if (attempt < 2) {
                             val delayMs = if (attempt == 0) 1_500L else 4_000L
                             mainHandler.postDelayed({ fetchHistory(window, attempt + 1) }, delayMs)
                         }
                     }
-                    is FetchResult.SchemaMismatch -> Unit
+                    is FetchResult.SchemaMismatch -> {
+                        Log.w(TAG, "fetchHistory($window) attempt=$attempt failed: $res")
+                        mainHandler.post {
+                            stationView.putHistoryError(window, "SCHEMA MISMATCH V${res.foundVersion}")
+                        }
+                    }
                 }
+            } catch (t: Throwable) {
+                Log.e(TAG, "fetchHistory($window) crash", t)
+                mainHandler.post { stationView.putHistoryError(window, "${t.javaClass.simpleName}: ${t.message}") }
             } finally {
                 inFlightHistory.remove(window)
             }
@@ -375,6 +393,7 @@ class MainActivity : Activity(), SensorEventListener {
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
     companion object {
+        private const val TAG = "WeatherStation"
         const val PREFS_NAME = "weather_station_prefs"
         const val KEY_SERVER_URL = "server_url"
         const val KEY_PALETTE = "palette"

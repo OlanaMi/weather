@@ -51,7 +51,8 @@ class WeatherHTTPServer(ThreadingHTTPServer):
 
 class WeatherRequestHandler(BaseHTTPRequestHandler):
     server: WeatherHTTPServer  # type: ignore[assignment]
-    timeout = 10.0
+    protocol_version = "HTTP/1.1"
+    timeout = 15.0
 
     def log_message(self, fmt: str, *args: Any) -> None:
         return
@@ -64,6 +65,7 @@ class WeatherRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(raw)
+        self.wfile.flush()
 
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)

@@ -71,6 +71,7 @@ class WeatherStationView(context: Context) : View(context) {
 
     private val historyCache = LinkedHashMap<HistoryWindow, HistoryPayload>()
     private val historyFetchedAtMs = HashMap<HistoryWindow, Long>()
+    private val historyErrors = HashMap<HistoryWindow, String>()
     var activeWindow: HistoryWindow = HistoryWindow.H24
         private set
     var mode: Mode = Mode.SPLIT
@@ -98,7 +99,15 @@ class WeatherStationView(context: Context) : View(context) {
     fun putHistory(payload: HistoryPayload) {
         historyCache[payload.window] = payload
         historyFetchedAtMs[payload.window] = SystemClock.elapsedRealtime()
+        historyErrors.remove(payload.window)
         if (mode == Mode.DETAIL && activeWindow == payload.window) {
+            invalidate()
+        }
+    }
+
+    fun putHistoryError(window: HistoryWindow, message: String) {
+        historyErrors[window] = message
+        if (mode == Mode.DETAIL && activeWindow == window) {
             invalidate()
         }
     }
@@ -154,7 +163,7 @@ class WeatherStationView(context: Context) : View(context) {
         } else {
             val hist = historyCache[activeWindow]
                 ?: if (snapshot.primarySource == "demo") DemoWeatherFactory.history(activeWindow) else null
-            detailRenderer.render(pixelBuffer, palette, snapshot, activeWindow, hist, pinnedDetail)
+            detailRenderer.render(pixelBuffer, palette, snapshot, activeWindow, hist, pinnedDetail, historyErrors[activeWindow])
         }
         bitmap.setPixels(
             pixelBuffer.pixels,

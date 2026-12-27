@@ -45,7 +45,8 @@ class DetailViewRenderer {
         snap: WeatherSnapshot,
         window: HistoryWindow,
         history: HistoryPayload?,
-        pinned: Boolean
+        pinned: Boolean,
+        historyError: String? = null
     ) {
         val w = buf.width
         val h = buf.height
@@ -80,9 +81,9 @@ class DetailViewRenderer {
         // Continuous dark gutter trough hosting framed cards
         buf.fillRect(0, bodyTop, w, bodyH, bodyBg)
         when (window) {
-            HistoryWindow.H24 -> renderFrontBody(buf, palette, snap, history, bodyTop, bodyH)
-            HistoryWindow.D7 -> renderWeekBody(buf, palette, history, bodyTop, bodyH)
-            HistoryWindow.D30 -> renderRegimeBody(buf, palette, history, bodyTop, bodyH)
+            HistoryWindow.H24 -> renderFrontBody(buf, palette, snap, history, bodyTop, bodyH, historyError)
+            HistoryWindow.D7 -> renderWeekBody(buf, palette, history, bodyTop, bodyH, historyError)
+            HistoryWindow.D30 -> renderRegimeBody(buf, palette, history, bodyTop, bodyH, historyError)
             HistoryWindow.Y1 -> renderClimateBody(buf, palette, snap, history, bodyTop, bodyH)
         }
 
@@ -100,7 +101,8 @@ class DetailViewRenderer {
         snap: WeatherSnapshot,
         history: HistoryPayload?,
         top: Int,
-        bodyH: Int
+        bodyH: Int,
+        historyError: String? = null
     ) {
         val w = buf.width
         val text = palette.colorAt(WeatherPalettes.TEXT)
@@ -137,7 +139,7 @@ class DetailViewRenderer {
 
         ChartRenderer.drawPanelFrame(buf, leftX, contentTop, leftW, contentH, palette)
         val frontPts = history?.frontPoints?.takeIf { it.size >= 2 } ?: snap.curve24h
-        ChartRenderer.drawSharedXFrontStack(buf, leftX + 1, contentTop + 1, leftW - 2, contentH - 2, frontPts, palette)
+        ChartRenderer.drawSharedXFrontStack(buf, leftX + 1, contentTop + 1, leftW - 2, contentH - 2, frontPts, palette, historyError)
 
         ChartRenderer.drawPanelFrame(buf, rightX, contentTop, rightW, phaseH, palette)
         val refT = history?.summary?.phaseRefTempC ?: snap.summary24h.meanC ?: snap.tempC
@@ -190,7 +192,8 @@ class DetailViewRenderer {
         palette: WeatherPalette,
         history: HistoryPayload?,
         top: Int,
-        bodyH: Int
+        bodyH: Int,
+        historyError: String? = null
     ) {
         ChartRenderer.drawWeekRibbon(
             buf = buf,
@@ -202,7 +205,8 @@ class DetailViewRenderer {
             ribbon = history?.ribbon3h ?: emptyList(),
             refP10 = history?.summary?.ref30dP10C,
             refP90 = history?.summary?.ref30dP90C,
-            palette = palette
+            palette = palette,
+            historyError = historyError
         )
     }
 
@@ -211,7 +215,8 @@ class DetailViewRenderer {
         palette: WeatherPalette,
         history: HistoryPayload?,
         top: Int,
-        bodyH: Int
+        bodyH: Int,
+        historyError: String? = null
     ) {
         val w = buf.width
         val innerW = w - PAD * 2
@@ -247,7 +252,8 @@ class DetailViewRenderer {
             w = leftW - 2,
             h = botH - 2,
             matrix = history?.matrix30x24 ?: emptyList(),
-            palette = palette
+            palette = palette,
+            historyError = historyError
         )
 
         ChartRenderer.drawPanelFrame(buf, rightX, by, rightW, botH, palette)

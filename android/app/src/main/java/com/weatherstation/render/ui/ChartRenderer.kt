@@ -338,7 +338,8 @@ object ChartRenderer {
         w: Int,
         h: Int,
         points: List<HourlyPoint>,
-        palette: WeatherPalette
+        palette: WeatherPalette,
+        historyError: String? = null
     ) {
         val text = palette.colorAt(WeatherPalettes.TEXT)
         val dim = palette.colorAt(WeatherPalettes.TEXT_DIM)
@@ -362,6 +363,16 @@ object ChartRenderer {
         val pw = (w - padL - padR).coerceAtLeast(16)
         if (points.size < 2) {
             BitmapFonts.drawText(buf, "LOADING FRONT...", x + w / 2, y + h / 2 - 3, dim, align = BitmapFonts.Align.CENTER)
+            if (!historyError.isNullOrBlank()) {
+                BitmapFonts.drawText(
+                    buf,
+                    historyError.uppercase().take(48),
+                    x + w / 2,
+                    y + h / 2 + 10,
+                    alert,
+                    align = BitmapFonts.Align.CENTER
+                )
+            }
             return
         }
         val xs = IntArray(points.size) { i -> px0 + (i.toDouble() / (points.size - 1) * pw).roundToInt() }
@@ -628,7 +639,8 @@ object ChartRenderer {
         ribbon: List<RibbonPoint>,
         refP10: Double?,
         refP90: Double?,
-        palette: WeatherPalette
+        palette: WeatherPalette,
+        historyError: String? = null
     ) {
         val text = palette.colorAt(WeatherPalettes.TEXT)
         val dim = palette.colorAt(WeatherPalettes.TEXT_DIM)
@@ -647,6 +659,16 @@ object ChartRenderer {
         if (ribbon.size < 2) {
             drawPanelFrame(buf, x, y, w, h, palette)
             BitmapFonts.drawText(buf, "LOADING 7D RIBBON...", x + w / 2, y + h / 2 - 3, dim, align = BitmapFonts.Align.CENTER)
+            if (!historyError.isNullOrBlank()) {
+                BitmapFonts.drawText(
+                    buf,
+                    historyError.uppercase().take(48),
+                    x + w / 2,
+                    y + h / 2 + 10,
+                    alert,
+                    align = BitmapFonts.Align.CENTER
+                )
+            }
             return
         }
 
@@ -903,12 +925,14 @@ object ChartRenderer {
         w: Int,
         h: Int,
         matrix: List<List<Double?>>,
-        palette: WeatherPalette
+        palette: WeatherPalette,
+        historyError: String? = null
     ) {
         val text = palette.colorAt(WeatherPalettes.TEXT)
         val dim = palette.colorAt(WeatherPalettes.TEXT_DIM)
         val hairline = palette.colorAt(WeatherPalettes.STRUCT_DARK)
         val snow = palette.colorAt(WeatherPalettes.SNOW)
+        val alert = palette.colorAt(WeatherPalettes.ALERT)
         BitmapFonts.drawText(buf, "30D × 24H THERMAL (0°C CONTOUR)", x + 8, y + 5, text)
 
         val mx0 = x + 28
@@ -917,6 +941,16 @@ object ChartRenderer {
         val mh = (h - 32).coerceAtLeast(24)
         if (matrix.isEmpty()) {
             BitmapFonts.drawText(buf, "COLLECTING HOURLY MATRIX", mx0 + mw / 2, my0 + mh / 2 - 3, dim, align = BitmapFonts.Align.CENTER)
+            if (!historyError.isNullOrBlank()) {
+                BitmapFonts.drawText(
+                    buf,
+                    historyError.uppercase().take(48),
+                    mx0 + mw / 2,
+                    my0 + mh / 2 + 10,
+                    alert,
+                    align = BitmapFonts.Align.CENTER
+                )
+            }
             return
         }
         val days = matrix.size
