@@ -858,6 +858,139 @@ class WeatherStore:
             out.append(round(h_map.get(hr, 0.0) / 4.0, 2))
         return out
 
+    def _stitch_hourly_window(
+        self,
+        conn: sqlite3.Connection,
+        fc: dict[str, Any] | None,
+        start_hr: int,
+        end_hr: int,
+        now_hr: int,
+    ) -> list[dict[str, Any]]:
+        """Stitch fused hourly_rollup + forecast_cache hourly fallback across [start_hr, end_hr]."""
+        db_rows = {r["ts_utc"]: r for r in self._fused_hourly_series(conn, start_hr, end_hr)}
+        cloud_map = self._cloud_cover_by_hour(fc)
+        fc_by_hr: dict[int, dict[str, Any]] = {}
+        if fc:
+            hourly = fc.get("hourly") or {}
+            times = hourly.get("time") or []
+            temps = hourly.get("temperature_2m") or []
+            rhs = hourly.get("relative_humidity_2m") or []
+            pres = hourly.get("pressure_msl") or []
+            winds = hourly.get("wind_speed_10m") or []
+            gusts = hourly.get("wind_gusts_10m") or []
+            prcps = hourly.get("precipitation") or []
+            for idx, t_raw in enumerate(times):
+                ts = _floor_hour(int(t_raw))
+                if start_hr <= ts <= end_hr:
+                    fc_by_hr[ts] = {
+                        "temp_c": float(temps[idx]) if idx < len(temps) and temps[idx] is not None else None,
+                        "rh_pct": float(rhs[idx]) if idx < len(rhs) and rhs[idx] is not None else None,
+                        "pressure_hpa": float(pres[idx]) if idx < len(pres) and pres[idx] is not None else None,
+                        "wind_kmh": float(winds[idx]) if idx < len(winds) and winds[idx] is not None else None,
+                        "gust_kmh": float(gusts[idx]) if idx < len(gusts) and gusts[idx] is not None else None,
+                        "precip_mm": float(prcps[idx]) if idx < len(prcps) and prcps[idx] is not None else 0.0,
+                    }
+
+        out: list[dict[str, Any]] = []
+        for ts in range(start_hr, end_hr + 1, 3600):
+            r = db_rows.get(ts) or fc_by_hr.get(ts)
+            if not r:
+                continue
+            t = r.get("temp_c")
+            rh = r.get("rh_pct")
+            p = r.get("pressure_hpa")
+            w = r.get("wind_kmh")
+            g = r.get("gust_kmh")
+            pr = r.get("precip_mm") or 0.0
+            dp = fusion.dew_point_c(t, rh)
+            local_hr = datetime.fromtimestamp(ts, tz=self.tz).strftime("%H")
+            out.append({
+                "ts_utc": ts,
+                "rel_h": int(round((ts - now_hr) / 3600.0)),
+                "label": local_hr,
+                "temp_c": round(float(t), 1) if t is not None else None,
+                "rh_pct": round(float(rh), 0) if rh is not None else None,
+                "dew_point_c": dp,
+                "pressure_hpa": round(float(p), 1) if p is not None else None,
+                "wind_kmh": round(float(w), 1) if w is not None else None,
+                "gust_kmh": round(float(g), 1) if g is not None else None,
+                "cloud_pct": cloud_map.get(ts),
+                "precip_mm": round(float(pr), 2),
+                "is_forecast": ts > now_hr,
+            })
+        return out
+
+    def _trailing_30d_temp_quantiles(
+        self,
+        conn: sqlite3.Connection,
+        now_hr: int,
+    ) -> tuple[float | None, float | None, float | None]:
+        rows = conn.execute(
+            "SELECT temp_mean FROM hourly_rollup "
+            "WHERE source = 'api' AND hour_ts_utc >= ? AND hour_ts_utc <= ? AND temp_mean IS NOT NULL "
+            "ORDER BY temp_mean ASC",
+            (now_hr - 30 * 86400, now_hr),
+        ).fetchall()
+        vals = [float(r["temp_mean"]) for r in rows]
+        if not vals:
+            return None, None, None
+        n = len(vals)
+        p10 = round(vals[min(n - 1, int(round(0.10 * (n - 1))))], 1)
+        p50 = round(vals[min(n - 1, int(round(0.50 * (n - 1))))], 1)
+        p90 = round(vals[min(n - 1, int(round(0.90 * (n - 1))))], 1)
+        return p10, p50, p90
+
+    def _build_front_extras(
+        self,
+        conn: sqlite3.Connection,
+        now_utc: int,
+        fc: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        now_hr = _floor_hour(now_utc)
+        front_pts = self._stitch_hourly_window(conn, fc, now_hr - 12 * 3600, now_hr + 48 * 3600, now_hr)
+        phase_src = self._stitch_hourly_window(conn, fc, now_hr - 48 * 3600, now_hr + 48 * 3600, now_hr)
+        phase_pts = [
+            {
+                "rel_h": p["rel_h"],
+                "temp_c": p["temp_c"],
+                "pressure_hpa": p["pressure_hpa"],
+                "is_forecast": p["is_forecast"],
+            }
+            for p in phase_src
+            if p["rel_h"] % 3 == 0 and p["temp_c"] is not None and p["pressure_hpa"] is not None
+        ]
+
+        # Empirical 30d Baro x Temp density cloud (sampled every 8th hour, max ~90 dots).
+        cloud_rows = conn.execute(
+            "SELECT temp_mean, pressure_mean FROM hourly_rollup "
+            "WHERE source = 'api' AND hour_ts_utc >= ? AND hour_ts_utc <= ? "
+            "AND temp_mean IS NOT NULL AND pressure_mean IS NOT NULL "
+            "ORDER BY hour_ts_utc ASC",
+            (now_hr - 30 * 86400, now_hr),
+        ).fetchall()
+        step = max(1, len(cloud_rows) // 90)
+        phase_cloud = [
+            {"temp_c": round(float(r["temp_mean"]), 1), "pressure_hpa": round(float(r["pressure_mean"]), 1)}
+            for r in cloud_rows[::step]
+        ]
+
+        # Compute 3h & 24h baro deltas directly from stitched series around now.
+        now_p = next((p["pressure_hpa"] for p in phase_src if p["rel_h"] == 0), None)
+        p_3h = next((p["pressure_hpa"] for p in phase_src if p["rel_h"] == -3), None)
+        p_24h = next((p["pressure_hpa"] for p in phase_src if p["rel_h"] == -24), None)
+        d3 = round(now_p - p_3h, 1) if (now_p is not None and p_3h is not None) else None
+        d24 = round(now_p - p_24h, 1) if (now_p is not None and p_24h is not None) else None
+        _, med_t, _ = self._trailing_30d_temp_quantiles(conn, now_hr)
+        banner = fusion.synoptic_headline(front_pts, d3, d24, now_hr)
+        return {
+            "front_points": front_pts,
+            "phase_points": phase_pts,
+            "phase_cloud": phase_cloud,
+            "phase_ref_temp_c": med_t,
+            "phase_ref_pres_hpa": 1013.25,
+            "synoptic_banner": banner,
+        }
+
     def build_history(self, window: str, now_utc: int | None = None) -> dict[str, Any]:
         now = int(now_utc if now_utc is not None else time.time())
         _, fc = self.load_forecast_cache()
@@ -865,7 +998,14 @@ class WeatherStore:
         try:
             if window == "24h":
                 data = self._build_24h_curve(conn, now, fc)
+                extras = self._build_front_extras(conn, now, fc)
                 data["schema_version"] = fusion.SCHEMA_VERSION
+                data["front_points"] = extras["front_points"]
+                data["phase_points"] = extras["phase_points"]
+                data["phase_cloud"] = extras["phase_cloud"]
+                data["synoptic_banner"] = extras["synoptic_banner"]
+                data["summary"]["phase_ref_temp_c"] = extras["phase_ref_temp_c"]
+                data["summary"]["phase_ref_pres_hpa"] = extras["phase_ref_pres_hpa"]
                 return data
             if window == "7d":
                 return self._build_7d_outlook(conn, fc, now)
@@ -941,11 +1081,29 @@ class WeatherStore:
             }
             for d in forecast_days
         ]
+        now_hr = _floor_hour(now_utc)
+        ribbon_src = self._stitch_hourly_window(conn, fc, now_hr - 48 * 3600, now_hr + 168 * 3600, now_hr)
+        ribbon_3h = [
+            {
+                "rel_h": p["rel_h"],
+                "temp_c": p["temp_c"],
+                "dew_point_c": p["dew_point_c"],
+                "pressure_hpa": p["pressure_hpa"],
+                "precip_mm": p["precip_mm"],
+                "gust_kmh": p["gust_kmh"],
+                "is_forecast": p["is_forecast"],
+            }
+            for p in ribbon_src
+            if p["rel_h"] % 3 == 0
+        ]
+        ref_p10, _, ref_p90 = self._trailing_30d_temp_quantiles(conn, now_hr)
+
         return {
             "schema_version": fusion.SCHEMA_VERSION,
             "window": "7d",
             "bars": bars,
             "forecast_days": forecast_days,
+            "ribbon_3h": ribbon_3h,
             "summary": {
                 "hi_c": warmest["temp_max"] if warmest else None,
                 "hi_label": warmest["label"] if warmest else None,
@@ -960,6 +1118,8 @@ class WeatherStore:
                 "hdd_18": 0,
                 "cdd_24": 0,
                 "frost_days": sum(1 for d in forecast_days if d["temp_min"] is not None and d["temp_min"] <= 0.0),
+                "ref_30d_p10_c": ref_p10,
+                "ref_30d_p90_c": ref_p90,
             },
         }
 
@@ -1004,6 +1164,124 @@ class WeatherStore:
             })
         return out
 
+    def _compute_regime_extras(
+        self,
+        conn: sqlite3.Connection,
+        now_utc: int,
+        daily_bars: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        today_local = datetime.fromtimestamp(now_utc, tz=self.tz).date()
+        start_local = today_local - timedelta(days=29)
+        start_utc = int(datetime(start_local.year, start_local.month, start_local.day, tzinfo=self.tz).astimezone(timezone.utc).timestamp())
+        end_utc = _floor_hour(now_utc) + 3600
+
+        rows = conn.execute(
+            "SELECT hour_ts_utc, source, temp_mean, rh_mean FROM hourly_rollup "
+            "WHERE hour_ts_utc >= ? AND hour_ts_utc < ? ORDER BY hour_ts_utc ASC",
+            (start_utc, end_utc),
+        ).fetchall()
+        by_hr: dict[int, dict[str, dict[str, Any]]] = {}
+        for r in rows:
+            by_hr.setdefault(int(r["hour_ts_utc"]), {})[r["source"]] = dict(r)
+
+        matrix: list[list[float | None]] = [[None] * 24 for _ in range(30)]
+        bias_buckets: list[list[float]] = [[] for _ in range(24)]
+        dp_dry = dp_comf = dp_mug = 0
+        probe_hrs = 0
+
+        for ts, srcs in by_hr.items():
+            dt = datetime.fromtimestamp(ts, tz=self.tz)
+            d_idx = (dt.date() - start_local).days
+            hr = dt.hour
+            p = srcs.get("probe")
+            a = srcs.get("api")
+            prim = p or a
+            if prim and prim.get("temp_mean") is not None and 0 <= d_idx < 30:
+                matrix[d_idx][hr] = round(float(prim["temp_mean"]), 1)
+                dp = fusion.dew_point_c(prim["temp_mean"], prim.get("rh_mean"))
+                if dp is not None:
+                    if dp < 8.0:
+                        dp_dry += 1
+                    elif dp <= 16.0:
+                        dp_comf += 1
+                    else:
+                        dp_mug += 1
+            if p and p.get("temp_mean") is not None:
+                probe_hrs += 1
+                if a and a.get("temp_mean") is not None:
+                    bias_buckets[hr].append(float(p["temp_mean"]) - float(a["temp_mean"]))
+
+        dp_total = max(1, dp_dry + dp_comf + dp_mug)
+        dtrs = sorted(
+            b["temp_max"] - b["temp_min"]
+            for b in daily_bars
+            if b.get("temp_max") is not None and b.get("temp_min") is not None
+        )
+        med_dtr = round(dtrs[len(dtrs) // 2], 1) if dtrs else None
+
+        # Current dry/wet streaks walking backward from latest bar.
+        dry_streak = 0
+        wet_streak = 0
+        for b in reversed(daily_bars):
+            if (b.get("precip_mm") or 0.0) >= 0.5:
+                if dry_streak > 0:
+                    break
+                wet_streak += 1
+            else:
+                if wet_streak > 0:
+                    break
+                dry_streak += 1
+
+        probe_bias_24h: list[float | None] = []
+        if any(bias_buckets):
+            probe_bias_24h = [
+                round(sum(bk) / len(bk), 2) if bk else None for bk in bias_buckets
+            ]
+
+        probe_health: dict[str, Any] | None = None
+        if probe_hrs > 0:
+            last_p = conn.execute(
+                "SELECT battery_v, rssi_dbm FROM raw_obs WHERE source = 'probe' "
+                "ORDER BY ts_utc DESC LIMIT 1"
+            ).fetchone()
+            cov = round(min(100.0, (probe_hrs / (30.0 * 24.0)) * 100.0), 1)
+            probe_health = {
+                "battery_v": round(float(last_p["battery_v"]), 2) if last_p and last_p["battery_v"] is not None else None,
+                "rssi_dbm": int(round(float(last_p["rssi_dbm"]))) if last_p and last_p["rssi_dbm"] is not None else None,
+                "coverage_pct": cov,
+            }
+
+        return {
+            "matrix_30x24": matrix,
+            "regime_stats": {
+                "dry_streak_days": dry_streak,
+                "wet_streak_days": wet_streak,
+                "dp_dry_pct": int(round(100.0 * dp_dry / dp_total)),
+                "dp_comf_pct": int(round(100.0 * dp_comf / dp_total)),
+                "dp_muggy_pct": int(round(100.0 * dp_mug / dp_total)),
+                "median_dtr_c": med_dtr,
+            },
+            "probe_bias_24h": probe_bias_24h,
+            "probe_health": probe_health,
+        }
+
+    def _fit_archive_harmonic(
+        self,
+        conn: sqlite3.Connection,
+        end_key: str,
+    ) -> tuple[float, float, float, float] | None:
+        start_key = (datetime.strptime(end_key, "%Y-%m-%d").date() - timedelta(days=365)).strftime("%Y-%m-%d")
+        rows = conn.execute(
+            "SELECT day_key, temp_mean FROM daily_rollup "
+            "WHERE source = 'api' AND day_key >= ? AND day_key <= ? AND temp_mean IS NOT NULL",
+            (start_key, end_key),
+        ).fetchall()
+        doy_means = [
+            (datetime.strptime(r["day_key"], "%Y-%m-%d").timetuple().tm_yday, float(r["temp_mean"]))
+            for r in rows
+        ]
+        return fusion.fit_seasonal_harmonic(doy_means)
+
     def _build_daily_history(
         self,
         conn: sqlite3.Connection,
@@ -1014,6 +1292,7 @@ class WeatherStore:
         today_local = datetime.fromtimestamp(now_utc, tz=self.tz).date()
         start_key = (today_local - timedelta(days=days - 1)).strftime("%Y-%m-%d")
         end_key = today_local.strftime("%Y-%m-%d")
+        harmonic = self._fit_archive_harmonic(conn, end_key)
         rows = conn.execute(
             """
             SELECT day_key, source, temp_min, temp_mean, temp_max,
@@ -1088,13 +1367,19 @@ class WeatherStore:
                 m_entry["precip"] += prcp
                 if tmean is not None:
                     m_entry["means"].append(float(tmean))
+            dt_obj = datetime.strptime(dk, "%Y-%m-%d")
+            norm_c = round(fusion.eval_seasonal_harmonic(dt_obj.timetuple().tm_yday, harmonic), 1) if harmonic else None
+            anom_c = round(float(tmean) - norm_c, 1) if (tmean is not None and norm_c is not None) else None
             daily_bars.append({
                 "day_key": dk,
-                "label": datetime.strptime(dk, "%Y-%m-%d").strftime("%a" if days <= 7 else "%m-%d").upper()[:3],
+                "label": dt_obj.strftime("%a" if days <= 7 else "%m-%d").upper()[:5],
                 "temp_min": round(float(tmin), 1) if tmin is not None else None,
                 "temp_mean": round(float(tmean), 1) if tmean is not None else None,
                 "temp_max": round(float(tmax), 1) if tmax is not None else None,
                 "precip_mm": round(prcp, 1),
+                "norm_c": norm_c,
+                "anom_c": anom_c,
+                "cum_precip_mm": round(precip_total, 1),
                 "source": "probe" if p else "api",
             })
 
@@ -1117,38 +1402,18 @@ class WeatherStore:
                     "mean_c": round(sum(ms) / len(ms), 1) if ms else None,
                 })
 
-        # For 1y, downsample into ~26 bi-weekly buckets for clean 640px rendering.
-        if window == "1y" and len(daily_bars) > 52:
-            buckets: list[dict[str, Any]] = []
-            step = max(1, len(daily_bars) // 26)
-            for i in range(0, len(daily_bars), step):
-                chunk = daily_bars[i:i + step]
-                c_lo = [b["temp_min"] for b in chunk if b["temp_min"] is not None]
-                c_hi = [b["temp_max"] for b in chunk if b["temp_max"] is not None]
-                c_mn = [b["temp_mean"] for b in chunk if b["temp_mean"] is not None]
-                buckets.append({
-                    "day_key": chunk[0]["day_key"],
-                    "label": chunk[0]["day_key"][5:7],
-                    "temp_min": round(min(c_lo), 1) if c_lo else None,
-                    "temp_mean": round(sum(c_mn) / len(c_mn), 1) if c_mn else None,
-                    "temp_max": round(max(c_hi), 1) if c_hi else None,
-                    "precip_mm": round(sum(b["precip_mm"] for b in chunk), 1),
-                    "source": "api",
-                })
-            bars_out = buckets
-        else:
-            bars_out = daily_bars
-
+        # Keep full daily resolution for 1Y Tufte thermal envelope & anomaly stripe.
         resp: dict[str, Any] = {
             "schema_version": fusion.SCHEMA_VERSION,
             "window": window,
-            "bars": bars_out,
+            "bars": daily_bars,
             "summary": {
                 "hi_c": round(hi_val, 1) if hi_val is not None else None,
                 "hi_date": hi_date,
                 "lo_c": round(lo_val, 1) if lo_val is not None else None,
                 "lo_date": lo_date,
                 "mean_c": round(sum(means) / len(means), 1) if means else None,
+                "norm_sigma_c": round(harmonic[3], 1) if harmonic else None,
                 "precip_sum_mm": round(precip_total, 1),
                 "wet_days": wet_days,
                 "wettest_label": wettest_label,
@@ -1163,6 +1428,11 @@ class WeatherStore:
         }
         if window == "30d":
             resp["diurnal_30d"] = self._compute_diurnal_30d(conn, now_utc)
+            regime = self._compute_regime_extras(conn, now_utc, daily_bars)
+            resp["matrix_30x24"] = regime["matrix_30x24"]
+            resp["regime_stats"] = regime["regime_stats"]
+            resp["probe_bias_24h"] = regime["probe_bias_24h"]
+            resp["probe_health"] = regime["probe_health"]
         elif window == "1y":
             resp["monthly_precip"] = monthly_precip
         return resp

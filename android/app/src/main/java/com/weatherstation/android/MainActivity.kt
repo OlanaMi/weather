@@ -45,7 +45,9 @@ class MainActivity : Activity(), SensorEventListener {
     private lateinit var serverBtn: Button
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val ioPool = Executors.newSingleThreadExecutor()
+    private val ioPool = Executors.newFixedThreadPool(3)
+    private val inFlightHistory = java.util.Collections.synchronizedSet(HashSet<HistoryWindow>())
+    private var prefetchedOnce = false
     private val autoDimController = AutoDimController()
     private var sensorManager: SensorManager? = null
     private var lightSensor: Sensor? = null
@@ -287,6 +289,7 @@ class MainActivity : Activity(), SensorEventListener {
             .setPositiveButton("Save") { _, _ ->
                 serverUrl = WeatherClient.normalizeBaseUrl(input.text.toString())
                 savePref(KEY_SERVER_URL, serverUrl)
+                prefetchedOnce = false
                 pollSnapshot()
             }
             .setNegativeButton("Cancel", null)
@@ -305,6 +308,12 @@ class MainActivity : Activity(), SensorEventListener {
                         lastGoodSnapMs = SystemClock.elapsedRealtime()
                         stationView.snapshot = result.value
                         savePref(KEY_CACHED_SNAPSHOT, result.rawJson)
+                        if (!prefetchedOnce) {
+                            prefetchedOnce = true
+                            for (win in HistoryWindow.values()) {
+                                fetchHistory(win)
+                            }
+                        }
                     }
                     is FetchResult.SchemaMismatch, is FetchResult.Error -> {
                         if (lastGoodSnapMs > 0L && SystemClock.elapsedRealtime() - lastGoodSnapMs > STALE_MS) {
@@ -316,13 +325,27 @@ class MainActivity : Activity(), SensorEventListener {
         }
     }
 
-    private fun fetchHistory(window: HistoryWindow) {
+    private fun fetchHistory(window: HistoryWindow, attempt: Int = 0) {
         val url = serverUrl
         if (url.isBlank()) return
+        if (!inFlightHistory.add(window)) return
         ioPool.execute {
-            val res = WeatherClient.fetchHistory(url, window)
-            if (res is FetchResult.Ok) {
-                mainHandler.post { stationView.putHistory(res.value) }
+            try {
+                val res = WeatherClient.fetchHistory(url, window)
+                when (res) {
+                    is FetchResult.Ok -> {
+                        mainHandler.post { stationView.putHistory(res.value) }
+                    }
+                    is FetchResult.Error -> {
+                        if (attempt < 2) {
+                            val delayMs = if (attempt == 0) 1_500L else 4_000L
+                            mainHandler.postDelayed({ fetchHistory(window, attempt + 1) }, delayMs)
+                        }
+                    }
+                    is FetchResult.SchemaMismatch -> Unit
+                }
+            } finally {
+                inFlightHistory.remove(window)
             }
         }
     }

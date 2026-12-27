@@ -94,6 +94,21 @@ class FusionTests(unittest.TestCase):
         self.assertAlmostEqual(tot, 0.6, places=1)
         self.assertEqual(txt, "CLEARS +0H30M")
 
+    def test_seasonal_harmonic_and_synoptic_headline(self) -> None:
+        import math
+        doy_pts = [(d, 10.0 - 9.0 * math.cos(2.0 * math.pi * d / 365.25)) for d in range(1, 366)]
+        params = fusion.fit_seasonal_harmonic(doy_pts)
+        assert params is not None
+        self.assertAlmostEqual(fusion.eval_seasonal_harmonic(1, params), 1.0, delta=0.2)
+        self.assertAlmostEqual(fusion.eval_seasonal_harmonic(183, params), 19.0, delta=0.2)
+        front = [
+            {"ts_utc": 1000, "pressure_hpa": 1018.0, "precip_mm": 0.0, "gust_kmh": 20.0},
+            {"ts_utc": 1000 + 12 * 3600, "pressure_hpa": 1004.0, "precip_mm": 1.2, "gust_kmh": 42.0},
+        ]
+        banner = fusion.synoptic_headline(front, baro_delta_3h=-2.5, baro_delta_24h=-10.0, now_ts=1000)
+        self.assertEqual(banner["tone"], "alert")
+        self.assertIn("TROUGH", banner["text"])
+
 
 class StoreAndServerTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -227,19 +242,33 @@ class StoreAndServerTests(unittest.TestCase):
         self.assertIn("baro_trend_label", snap)
         self.assertIn("rain_window_text", snap)
 
+        h24 = self.store.build_history("24h", now_utc=hr)
+        self.assertIn("front_points", h24)
+        self.assertIn("phase_points", h24)
+        self.assertIn("synoptic_banner", h24)
+
         h7 = self.store.build_history("7d", now_utc=hr)
         self.assertEqual(len(h7["forecast_days"]), 7)
         self.assertEqual(h7["forecast_days"][0]["label"], "TOD")
         self.assertEqual(h7["summary"]["wettest_mm"], 8.4)
+        self.assertIn("ribbon_3h", h7)
+        self.assertIsNotNone(h7["summary"]["ref_30d_p10_c"])
 
         h30 = self.store.build_history("30d", now_utc=hr)
         self.assertEqual(len(h30["diurnal_30d"]), 24)
+        self.assertEqual(len(h30["matrix_30x24"]), 30)
+        self.assertEqual(len(h30["matrix_30x24"][0]), 24)
+        self.assertIn("dry_streak_days", h30["regime_stats"])
+        self.assertIsNotNone(h30["bars"][0]["norm_c"])
+        self.assertIsNotNone(h30["bars"][0]["cum_precip_mm"])
         self.assertIsNotNone(h30["summary"]["hi_date"])
         self.assertIsNotNone(h30["summary"]["pressure_min"])
 
         h1y = self.store.build_history("1y", now_utc=hr)
         self.assertGreaterEqual(len(h1y["monthly_precip"]), 2)
         self.assertIsNotNone(h1y["summary"]["wettest_label"])
+        self.assertGreater(len(h1y["bars"]), 30)
+        self.assertIsNotNone(h1y["bars"][-1]["cum_precip_mm"])
 
     def test_http_server_auth_limits_and_nan(self) -> None:
         srv = WeatherHTTPServer(("127.0.0.1", 0), self.store, ingest_token="secret-tok", elevation_m=50.0)

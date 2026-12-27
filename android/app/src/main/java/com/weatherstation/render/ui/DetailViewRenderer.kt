@@ -12,8 +12,12 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Rich on-demand Detail view (idle/event-driven, zero continuous animation cost).
- * Every tab surfaces distinct diagnostic/historical data beyond the Split bottom deck.
+ * Hybrid + Lab Baro×Temp Phase-Space Details View (Hairline Grid).
+ * Tabs:
+ * - FRONT: synoptic headline + shared-X (-12h..+48h) stack + Baro×Temp phase plot + astro/saturation cell.
+ * - WEEK: 7 aligned day headers over continuous 3h Temp/Rain vs 30D P10-P90 + 9D MSLP/gust wave.
+ * - REGIME: 30D harmonic bars + anomaly stripe + 30D×24H thermal fingerprint + adaptive Probe/Hydro panel.
+ * - CLIMATE: full-res 365D Tufte envelope + ±1σ band + anomaly stripe + monthly/cumulative precip + almanac.
  */
 class DetailViewRenderer {
 
@@ -49,7 +53,7 @@ class DetailViewRenderer {
         val bodyTop = HEADER_HEIGHT
         val bodyH = (h - HEADER_HEIGHT - TAB_HEIGHT).coerceAtLeast(240)
         val chromeBg = palette.colorAt(WeatherPalettes.SKY_0)
-        val bodyBg = palette.colorAt(WeatherPalettes.CARD_BG)
+        val bodyBg = palette.colorAt(WeatherPalettes.OUTLINE)
         val seam = palette.colorAt(WeatherPalettes.STRUCT_MID)
 
         // Header (44px)
@@ -73,13 +77,13 @@ class DetailViewRenderer {
         )
         drawButton(buf, hits.pinRect, if (pinned) "PINNED" else "PIN", pinned, palette)
 
-        // Continuous matte Hairline Grid body
+        // Continuous dark gutter trough hosting framed cards
         buf.fillRect(0, bodyTop, w, bodyH, bodyBg)
         when (window) {
-            HistoryWindow.H24 -> render24hBody(buf, palette, snap, bodyTop, bodyH)
-            HistoryWindow.D7 -> render7dOutlookBody(buf, palette, history, bodyTop, bodyH)
-            HistoryWindow.D30 -> render30dBody(buf, palette, history, bodyTop, bodyH)
-            HistoryWindow.Y1 -> render1yBody(buf, palette, history, bodyTop, bodyH)
+            HistoryWindow.H24 -> renderFrontBody(buf, palette, snap, history, bodyTop, bodyH)
+            HistoryWindow.D7 -> renderWeekBody(buf, palette, history, bodyTop, bodyH)
+            HistoryWindow.D30 -> renderRegimeBody(buf, palette, history, bodyTop, bodyH)
+            HistoryWindow.Y1 -> renderClimateBody(buf, palette, snap, history, bodyTop, bodyH)
         }
 
         // Bottom tab bar (28px)
@@ -90,107 +94,119 @@ class DetailViewRenderer {
         }
     }
 
-    private fun render24hBody(
+    private fun renderFrontBody(
         buf: PixelBuffer,
         palette: WeatherPalette,
         snap: WeatherSnapshot,
+        history: HistoryPayload?,
         top: Int,
         bodyH: Int
     ) {
         val w = buf.width
-        val hairline = palette.colorAt(WeatherPalettes.STRUCT_DARK)
-        val gridH = if (bodyH >= 310) 156 else 140
-        val tempH = (bodyH - gridH - 1).coerceAtLeast(118)
-        val r1y = top + tempH + 1
-        val rowH = (gridH - 1) / 2
-        val r2y = r1y + rowH + 1
-        val r2h = (top + bodyH - r2y).coerceAtLeast(48)
-        val halfW = w / 2
-        val rightX = halfW + 1
-        val rightW = w - rightX
-
-        // Internal 1px Hairline Grid dividers
-        buf.fillRect(0, top + tempH, w, 1, hairline)
-        buf.fillRect(halfW, r1y, 1, gridH, hairline)
-        buf.fillRect(0, r1y + rowH, w, 1, hairline)
-
-        // Top: 24h Temp + Dew Point + Yesterday + Precip
-        ChartRenderer.draw24hMeteogram(
-            buf, 2, top + 2, w - 4, tempH - 3, snap.curve24h, palette,
-            title = "24H TEMP + DEW POINT",
-            showDewPoint = true,
-            showYesterday = true
-        )
-
-        // Row 1 Left: 24h Wind & Gust profile
-        ChartRenderer.drawWindGustChart(buf, 2, r1y + 1, halfW - 3, rowH - 2, snap.curve24h, palette, snap.windDir)
-
-        // Row 1 Right: 24h Humidity & Cloud Cover
-        ChartRenderer.drawHumidityCloudChart(buf, rightX + 1, r1y + 1, rightW - 3, rowH - 2, snap.curve24h, palette)
-
-        // Row 2 Left: Barometer MSL with labeled axis + d3h + d24h + trend label
         val text = palette.colorAt(WeatherPalettes.TEXT)
         val dim = palette.colorAt(WeatherPalettes.TEXT_DIM)
-        val hi = palette.colorAt(WeatherPalettes.GLOW_HI)
         val alert = palette.colorAt(WeatherPalettes.ALERT)
-        val d3 = snap.baroDelta3h
-        val d24 = snap.baroDelta24h ?: snap.summary24h.baroDelta24h
-        BitmapFonts.drawText(buf, "BARO ${snap.pressureHpa.roundToInt()} HPA", 8, r2y + 5, text)
-        BitmapFonts.drawText(
-            buf,
-            snap.baroTrendLabel,
-            halfW - 8,
-            r2y + 5,
-            if ((d3 ?: 0.0) <= -2.0) alert else hi,
-            align = BitmapFonts.Align.RIGHT
-        )
-        val baros = snap.curve24h.mapNotNull { it.pressureHpa }
-        val minP = baros.minOrNull()?.roundToInt()
-        val maxP = baros.maxOrNull()?.roundToInt()
-        ChartRenderer.drawSparkline(
-            buf, 34, r2y + 18, halfW - 42, (r2h - 32).coerceAtLeast(18), baros,
-            palette.colorAt(WeatherPalettes.GLOW_CORE),
-            palette.colorAt(WeatherPalettes.CARD_BORDER),
-            hi,
-            refValue = 1013.25
-        )
-        if (maxP != null) BitmapFonts.drawText(buf, "$maxP", 30, r2y + 17, dim, align = BitmapFonts.Align.RIGHT)
-        if (minP != null) BitmapFonts.drawText(buf, "$minP", 30, r2y + r2h - 20, dim, align = BitmapFonts.Align.RIGHT)
-        val d3Str = d3?.let { "3H:${BitmapFonts.formatSignedOneDecimal(it)}" } ?: "3H:--"
-        val d24Str = d24?.let { "24H:${BitmapFonts.formatSignedOneDecimal(it)}" } ?: "24H:--"
-        BitmapFonts.drawText(buf, "$d3Str  $d24Str", 8, r2y + r2h - 11, dim)
+        val warn = palette.colorAt(WeatherPalettes.GLOW_CORE)
+        val ok = palette.colorAt(WeatherPalettes.NATURE_LIGHT)
 
-        // Row 2 Right: Astro & Station diagnostic cell
-        BitmapFonts.drawText(buf, "ASTRO & STATION", rightX + 8, r2y + 5, text)
-        val biasStr = snap.probeBiasC?.let { "BIAS ${BitmapFonts.formatSignedOneDecimal(it)}°" } ?: snap.sourceBadge
-        BitmapFonts.drawText(
-            buf,
-            biasStr,
-            w - 8,
-            r2y + 5,
-            if (snap.primarySource == "probe") palette.colorAt(WeatherPalettes.NATURE_LIGHT) else dim,
-            align = BitmapFonts.Align.RIGHT
+        // 20px Synoptic headline banner card
+        val bx = PAD
+        val by = top + PAD
+        val bw = w - PAD * 2
+        val bh = 20
+        ChartRenderer.drawPanelFrame(buf, bx, by, bw, bh, palette, fillSlot = WeatherPalettes.SKY_1)
+        val bannerTone = when (history?.synopticBannerTone) {
+            "alert" -> alert
+            "warn" -> warn
+            else -> ok
+        }
+        buf.fillRect(bx + 6, by + 6, 4, 8, bannerTone)
+        val bannerTxt = history?.synopticBannerText ?: "BARO ${snap.pressureHpa.roundToInt()} HPA · ${snap.baroTrendLabel} · ${snap.rainWindowText}"
+        BitmapFonts.drawText(buf, bannerTxt, bx + 15, by + 7, text)
+        BitmapFonts.drawText(buf, "SYNOPTIC", bx + bw - 8, by + 7, dim, align = BitmapFonts.Align.RIGHT)
+
+        val contentTop = by + bh + GAP
+        val contentH = (top + bodyH - PAD - contentTop).coerceAtLeast(180)
+        val leftX = PAD
+        val leftW = 408
+        val rightX = leftX + leftW + GAP
+        val rightW = w - rightX - PAD
+        val phaseH = ((contentH - GAP) * 0.61).roundToInt().coerceAtLeast(130)
+        val astroY = contentTop + phaseH + GAP
+        val astroH = (top + bodyH - PAD - astroY).coerceAtLeast(68)
+
+        ChartRenderer.drawPanelFrame(buf, leftX, contentTop, leftW, contentH, palette)
+        val frontPts = history?.frontPoints?.takeIf { it.size >= 2 } ?: snap.curve24h
+        ChartRenderer.drawSharedXFrontStack(buf, leftX + 1, contentTop + 1, leftW - 2, contentH - 2, frontPts, palette)
+
+        ChartRenderer.drawPanelFrame(buf, rightX, contentTop, rightW, phaseH, palette)
+        val refT = history?.summary?.phaseRefTempC ?: snap.summary24h.meanC ?: snap.tempC
+        val refP = history?.summary?.phaseRefPresHpa ?: 1013.25
+        ChartRenderer.drawBaroTempPhasePlot(
+            buf = buf,
+            x = rightX + 1,
+            y = contentTop + 1,
+            w = rightW - 2,
+            h = phaseH - 2,
+            phasePoints = history?.phasePoints ?: emptyList(),
+            phaseCloud = history?.phaseCloud ?: emptyList(),
+            refTempC = refT,
+            refPresHpa = refP,
+            palette = palette
         )
+
+        // Compact Astro & Saturation Margin card (bottom-right)
+        ChartRenderer.drawPanelFrame(buf, rightX, astroY, rightW, astroH, palette)
+        val padX = rightX + 8
+        val rightPadX = rightX + rightW - 8
+        BitmapFonts.drawText(buf, "ASTRO & SATURATION", padX, astroY + 6, text)
         val dlDeltaStr = snap.daylightDeltaSec?.let { formatDaylightDelta(it) } ?: ""
-        BitmapFonts.drawText(buf, "SUN ${snap.sunrise}-${snap.sunset}", rightX + 8, r2y + 19, text)
+        BitmapFonts.drawText(buf, "SUN ${snap.sunrise}-${snap.sunset}", padX, astroY + 21, text)
         if (dlDeltaStr.isNotEmpty()) {
             BitmapFonts.drawText(
                 buf,
                 dlDeltaStr,
-                w - 8,
-                r2y + 19,
-                if ((snap.daylightDeltaSec ?: 0) >= 0) palette.colorAt(WeatherPalettes.NATURE_LIGHT) else palette.colorAt(WeatherPalettes.WATER_HI),
+                rightPadX,
+                astroY + 21,
+                if ((snap.daylightDeltaSec ?: 0) >= 0) ok else palette.colorAt(WeatherPalettes.WATER_HI),
                 align = BitmapFonts.Align.RIGHT
             )
         }
-        ChartRenderer.drawMiniMoon(buf, rightX + 15, r2y + 37, 6, snap.moonPhase, palette)
-        BitmapFonts.drawText(buf, "${snap.moonName} ${snap.moonIllumPct}%", rightX + 27, r2y + 34, dim)
-        val rainCol = if (snap.radar6hTotalMm >= 0.1) palette.colorAt(WeatherPalettes.WATER_HI) else palette.colorAt(WeatherPalettes.NATURE_LIGHT)
-        BitmapFonts.drawText(buf, "6H ${BitmapFonts.formatOneDecimal(snap.radar6hTotalMm)}MM", rightX + 8, r2y + r2h - 11, rainCol)
-        BitmapFonts.drawText(buf, snap.rainWindowText, w - 8, r2y + r2h - 11, rainCol, align = BitmapFonts.Align.RIGHT)
+        ChartRenderer.drawMiniMoon(buf, rightX + 15, astroY + 41, 6, snap.moonPhase, palette)
+        BitmapFonts.drawText(buf, "${snap.moonName} ${snap.moonIllumPct}%", rightX + 27, astroY + 38, dim)
+
+        val spread = (snap.tempC - snap.dewPointC).coerceAtLeast(0.0)
+        val spreadCol = if (spread <= 2.0) warn else text
+        BitmapFonts.drawText(buf, "T−TD ${BitmapFonts.formatOneDecimal(spread)}°", padX, astroY + 57, spreadCol)
+        val rainCol = if (snap.radar6hTotalMm >= 0.1) palette.colorAt(WeatherPalettes.WATER_HI) else ok
+        BitmapFonts.drawText(buf, "6H ${BitmapFonts.formatOneDecimal(snap.radar6hTotalMm)}MM", rightPadX, astroY + 57, rainCol, align = BitmapFonts.Align.RIGHT)
+        if (astroH >= 78) {
+            BitmapFonts.drawText(buf, snap.rainWindowText, padX, astroY + astroH - 13, rainCol)
+        }
     }
 
-    private fun render7dOutlookBody(
+    private fun renderWeekBody(
+        buf: PixelBuffer,
+        palette: WeatherPalette,
+        history: HistoryPayload?,
+        top: Int,
+        bodyH: Int
+    ) {
+        ChartRenderer.drawWeekRibbon(
+            buf = buf,
+            x = PAD,
+            y = top + PAD,
+            w = buf.width - PAD * 2,
+            h = bodyH - PAD * 2,
+            forecastDays = history?.forecastDays ?: emptyList(),
+            ribbon = history?.ribbon3h ?: emptyList(),
+            refP10 = history?.summary?.ref30dP10C,
+            refP90 = history?.summary?.ref30dP90C,
+            palette = palette
+        )
+    }
+
+    private fun renderRegimeBody(
         buf: PixelBuffer,
         palette: WeatherPalette,
         history: HistoryPayload?,
@@ -198,180 +214,125 @@ class DetailViewRenderer {
         bodyH: Int
     ) {
         val w = buf.width
-        val hairline = palette.colorAt(WeatherPalettes.STRUCT_DARK)
-        val statsH = 54
-        val colAreaH = (bodyH - statsH - 1).coerceAtLeast(180)
-        val sy = top + colAreaH + 1
-        val fDays = history?.forecastDays ?: emptyList()
+        val innerW = w - PAD * 2
+        val innerH = bodyH - PAD * 2
+        val topH = ((innerH - GAP) * 0.46).roundToInt().coerceAtLeast(122)
+        val by = top + PAD + topH + GAP
+        val botH = (top + bodyH - PAD - by).coerceAtLeast(116)
+        val leftX = PAD
+        val leftW = 362
+        val rightX = leftX + leftW + GAP
+        val rightW = w - rightX - PAD
 
-        buf.fillRect(0, top + colAreaH, w, 1, hairline)
+        ChartRenderer.drawPanelFrame(buf, PAD, top + PAD, innerW, topH, palette)
+        ChartRenderer.drawHarmonicBarsWithStripe(
+            buf = buf,
+            x = PAD + 1,
+            y = top + PAD + 1,
+            w = innerW - 2,
+            h = topH - 2,
+            bars = history?.bars ?: emptyList(),
+            summary = history?.summary,
+            palette = palette,
+            title = "30D RANGE VS 1ST-HARMONIC NORMAL",
+            showStripe = true,
+            showSigmaBand = false
+        )
 
-        val text = palette.colorAt(WeatherPalettes.TEXT)
-        val dim = palette.colorAt(WeatherPalettes.TEXT_DIM)
-        val hi = palette.colorAt(WeatherPalettes.GLOW_HI)
-        val core = palette.colorAt(WeatherPalettes.GLOW_CORE)
-        val edge = palette.colorAt(WeatherPalettes.GLOW_EDGE)
-        val water = palette.colorAt(WeatherPalettes.WATER_HI)
-        val alert = palette.colorAt(WeatherPalettes.ALERT)
+        ChartRenderer.drawPanelFrame(buf, leftX, by, leftW, botH, palette)
+        ChartRenderer.drawThermalHeatmap30x24(
+            buf = buf,
+            x = leftX + 1,
+            y = by + 1,
+            w = leftW - 2,
+            h = botH - 2,
+            matrix = history?.matrix30x24 ?: emptyList(),
+            palette = palette
+        )
 
-        if (fDays.isEmpty()) {
-            BitmapFonts.drawText(buf, "LOADING 7D...", w / 2, top + colAreaH / 2 - 3, dim, align = BitmapFonts.Align.CENTER)
+        ChartRenderer.drawPanelFrame(buf, rightX, by, rightW, botH, palette)
+        val biasList = history?.probeBias24h ?: emptyList()
+        if (biasList.any { it != null }) {
+            ChartRenderer.drawProbeBiasPanel(
+                buf = buf,
+                x = rightX + 1,
+                y = by + 1,
+                w = rightW - 2,
+                h = botH - 2,
+                bias24h = biasList,
+                health = history?.probeHealth,
+                palette = palette
+            )
         } else {
-            val colCount = fDays.size.coerceAtMost(7)
-            val allT = fDays.flatMap { listOfNotNull(it.tempMin, it.tempMax) }
-            val minT = (allT.minOrNull() ?: 0.0) - 1.0
-            val maxT = (allT.maxOrNull() ?: 10.0) + 1.0
-            val spanT = (maxT - minT).coerceAtLeast(2.0)
-
-            for (i in 0 until colCount) {
-                val d = fDays[i]
-                val x0 = i * w / colCount
-                val x1 = (i + 1) * w / colCount
-                if (i > 0) buf.fillRect(x0, top, 1, colAreaH, hairline)
-                val midX = (x0 + x1) / 2
-                BitmapFonts.drawText(buf, d.label, midX, top + 10, if (i == 0) hi else text, align = BitmapFonts.Align.CENTER)
-                ChartRenderer.drawMiniWeatherIcon(buf, midX, top + 32, d.weatherCode, palette)
-                val shortCond = d.conditionLabel.take(9)
-                BitmapFonts.drawText(buf, shortCond, midX, top + 49, dim, align = BitmapFonts.Align.CENTER)
-
-                // Scaled vertical thermal bar
-                val barTop = top + 74
-                val barBot = top + colAreaH - 46
-                val barSpan = (barBot - barTop).coerceAtLeast(36)
-                val loV = d.tempMin ?: minT
-                val hiV = d.tempMax ?: maxT
-                val yHi = barTop + ((maxT - hiV) / spanT * barSpan).roundToInt()
-                val yLo = barTop + ((maxT - loV) / spanT * barSpan).roundToInt()
-                val bh = (yLo - yHi).coerceAtLeast(6)
-                buf.fillRect(midX - 7, yHi, 14, bh, edge)
-                buf.fillRect(midX - 5, yHi + 2, 10, (bh - 4).coerceAtLeast(2), core)
-                buf.fillRect(midX - 7, yHi, 14, 2, hi)
-                BitmapFonts.drawText(buf, "${hiV.roundToInt()}°", midX, yHi - 10, hi, align = BitmapFonts.Align.CENTER)
-                BitmapFonts.drawText(buf, "${loV.roundToInt()}°", midX, yLo + 3, water, align = BitmapFonts.Align.CENTER)
-
-                val pStr = if (d.precipMm >= 0.1) "${BitmapFonts.formatOneDecimal(d.precipMm)}M ${d.precipProbPct}%" else "DRY ${d.precipProbPct}%"
-                BitmapFonts.drawText(buf, pStr, midX, top + colAreaH - 26, if (d.precipMm >= 0.1) water else dim, align = BitmapFonts.Align.CENTER)
-                val gStr = d.gustMaxKmh?.let { "G${it.roundToInt()} KMH" } ?: "--"
-                BitmapFonts.drawText(buf, gStr, midX, top + colAreaH - 14, dim, align = BitmapFonts.Align.CENTER)
-            }
-        }
-
-        // Bottom 7-day highlights strip
-        val s = history?.summary
-        val items = listOf(
-            Triple("WARMEST", s?.hiC?.let { "${it.roundToInt()}° ${s.hiLabel ?: ""}" } ?: "--", hi),
-            Triple("COLDEST", s?.loC?.let { "${it.roundToInt()}° ${s.loLabel ?: ""}" } ?: "--", water),
-            Triple("7D RAIN", s?.let { "${BitmapFonts.formatOneDecimal(it.precipSumMm)}MM" } ?: "--", water),
-            Triple("WETTEST", s?.wettestLabel?.let { "$it ${BitmapFonts.formatOneDecimal(s.wettestMm)}" } ?: "NONE", water),
-            Triple("PEAK GUST", s?.gustMaxKmh?.let { "${it.roundToInt()} ${s.windiestLabel ?: ""}" } ?: "--", alert)
-        )
-        val cw = (w - 16) / items.size
-        items.forEachIndexed { idx, (lbl, valStr, col) ->
-            val ix = 12 + idx * cw
-            BitmapFonts.drawText(buf, lbl, ix, sy + 13, dim)
-            BitmapFonts.drawText(buf, valStr, ix, sy + 29, col)
+            ChartRenderer.drawHydroPanel(
+                buf = buf,
+                x = rightX + 1,
+                y = by + 1,
+                w = rightW - 2,
+                h = botH - 2,
+                bars = history?.bars ?: emptyList(),
+                stats = history?.regimeStats,
+                palette = palette
+            )
         }
     }
 
-    private fun render30dBody(
+    private fun renderClimateBody(
         buf: PixelBuffer,
         palette: WeatherPalette,
+        snap: WeatherSnapshot,
         history: HistoryPayload?,
         top: Int,
         bodyH: Int
     ) {
         val w = buf.width
-        val hairline = palette.colorAt(WeatherPalettes.STRUCT_DARK)
-        val bottomH = if (bodyH >= 310) 122 else 112
-        val topH = (bodyH - bottomH - 1).coerceAtLeast(140)
-        val by = top + topH + 1
-        val leftW = 372
-        val rightX = leftW + 1
-        val rightW = w - rightX
+        val innerW = w - PAD * 2
+        val innerH = bodyH - PAD * 2
+        val footH = 26
+        val envH = ((innerH - footH - GAP * 2) * 0.58).roundToInt().coerceAtLeast(128)
+        val py = top + PAD + envH + GAP
+        val prcpH = (innerH - envH - footH - GAP * 2).coerceAtLeast(78)
+        val fy = py + prcpH + GAP
 
-        buf.fillRect(0, top + topH, w, 1, hairline)
-        buf.fillRect(leftW, by, 1, bottomH, hairline)
-
-        ChartRenderer.drawDailyBars(
-            buf, 2, top + 2, w - 4, topH - 3,
-            history?.bars ?: emptyList(),
-            history?.summary?.meanC,
-            palette,
-            "30-DAY RANGE VS WINDOW MEAN"
+        ChartRenderer.drawPanelFrame(buf, PAD, top + PAD, innerW, envH, palette)
+        ChartRenderer.drawHarmonicBarsWithStripe(
+            buf = buf,
+            x = PAD + 1,
+            y = top + PAD + 1,
+            w = innerW - 2,
+            h = envH - 2,
+            bars = history?.bars ?: emptyList(),
+            summary = history?.summary,
+            palette = palette,
+            title = "365D THERMAL ENVELOPE VS ±1σ NORMAL",
+            showStripe = true,
+            showSigmaBand = true
         )
 
-        ChartRenderer.drawDiurnalBandChart(buf, 2, by + 1, leftW - 3, bottomH - 2, history?.diurnal30d ?: emptyList(), palette)
+        ChartRenderer.drawPanelFrame(buf, PAD, py, innerW, prcpH, palette)
+        ChartRenderer.drawMonthlyPrecipWithMass(
+            buf = buf,
+            x = PAD + 1,
+            y = py + 1,
+            w = innerW - 2,
+            h = prcpH - 2,
+            months = history?.monthlyPrecip ?: emptyList(),
+            bars = history?.bars ?: emptyList(),
+            palette = palette
+        )
 
+        ChartRenderer.drawPanelFrame(buf, PAD, fy, innerW, footH, palette, fillSlot = WeatherPalettes.SKY_1)
         val s = history?.summary
         val text = palette.colorAt(WeatherPalettes.TEXT)
         val dim = palette.colorAt(WeatherPalettes.TEXT_DIM)
-        val hi = palette.colorAt(WeatherPalettes.GLOW_HI)
-        val water = palette.colorAt(WeatherPalettes.WATER_HI)
-        BitmapFonts.drawText(buf, "30D EXTREMES", rightX + 8, by + 6, text)
-
-        val rows = listOf(
-            Triple("HI", s?.hiC?.let { "${BitmapFonts.formatOneDecimal(it)}°  ${s.hiDate ?: ""}" } ?: "--", hi),
-            Triple("LO", s?.loC?.let { "${BitmapFonts.formatOneDecimal(it)}°  ${s.loDate ?: ""}" } ?: "--", water),
-            Triple("MEAN", s?.meanC?.let { "${BitmapFonts.formatOneDecimal(it)}°C" } ?: "--", text),
-            Triple("RAIN", s?.let { "${BitmapFonts.formatOneDecimal(it.precipSumMm)}MM (${it.wetDays}D)" } ?: "--", water),
-            Triple("BARO", if (s?.pressureMin != null && s.pressureMax != null) "${s.pressureMin.roundToInt()}-${s.pressureMax.roundToInt()}" else "--", text),
-            Triple("HDD/FR", s?.let { "${it.hdd18} / ${it.frostDays}D" } ?: "--", dim)
-        )
-        val stepY = ((bottomH - 22) / rows.size).coerceAtLeast(13)
-        rows.forEachIndexed { idx, (lbl, valStr, col) ->
-            val ry = by + 20 + idx * stepY
-            BitmapFonts.drawText(buf, lbl, rightX + 8, ry, dim)
-            BitmapFonts.drawText(buf, valStr, rightX + rightW - 8, ry, col, align = BitmapFonts.Align.RIGHT)
-        }
-    }
-
-    private fun render1yBody(
-        buf: PixelBuffer,
-        palette: WeatherPalette,
-        history: HistoryPayload?,
-        top: Int,
-        bodyH: Int
-    ) {
-        val w = buf.width
-        val hairline = palette.colorAt(WeatherPalettes.STRUCT_DARK)
-        val precipH = if (bodyH >= 310) 90 else 80
-        val statsH = 52
-        val envH = (bodyH - precipH - statsH - 2).coerceAtLeast(120)
-        val py = top + envH + 1
-        val sy = py + precipH + 1
-
-        buf.fillRect(0, top + envH, w, 1, hairline)
-        buf.fillRect(0, py + precipH, w, 1, hairline)
-
-        ChartRenderer.drawDailyBars(
-            buf, 2, top + 2, w - 4, envH - 3,
-            history?.bars ?: emptyList(),
-            history?.summary?.meanC,
-            palette,
-            "1-YEAR THERMAL ENVELOPE"
-        )
-
-        ChartRenderer.drawMonthlyPrecipChart(buf, 2, py + 1, w - 4, precipH - 2, history?.monthlyPrecip ?: emptyList(), palette)
-
-        val s = history?.summary
-        val text = palette.colorAt(WeatherPalettes.TEXT)
-        val dim = palette.colorAt(WeatherPalettes.TEXT_DIM)
-        val hi = palette.colorAt(WeatherPalettes.GLOW_HI)
-        val water = palette.colorAt(WeatherPalettes.WATER_HI)
-        val cols = listOf(
-            Triple("HOTTEST", s?.hiC?.let { "${it.roundToInt()}° ${s.hiDate ?: ""}" } ?: "--", hi),
-            Triple("COLDEST", s?.loC?.let { "${it.roundToInt()}° ${s.loDate ?: ""}" } ?: "--", water),
-            Triple("ANNUAL", s?.let { "${it.precipSumMm.roundToInt()}MM" } ?: "--", water),
-            Triple("WET MO", s?.wettestLabel?.let { "$it ${s.wettestMm.roundToInt()}" } ?: "--", water),
-            Triple("HDD 18", s?.hdd18?.toString() ?: "--", text),
-            Triple("FROST", s?.let { "${it.frostDays}D" } ?: "--", text)
-        )
-        val cw = (w - 16) / cols.size
-        cols.forEachIndexed { idx, (lbl, valStr, col) ->
-            val ix = 12 + idx * cw
-            BitmapFonts.drawText(buf, lbl, ix, sy + 12, dim)
-            BitmapFonts.drawText(buf, valStr, ix, sy + 28, col)
-        }
+        val dlH = snap.dayLengthMin / 60
+        val dlM = snap.dayLengthMin % 60
+        val deltaTxt = snap.daylightDeltaSec?.let { " (${formatDaylightDelta(it)}/D)" } ?: ""
+        val leftInfo = "DAYLEN ${dlH}H${dlM.toString().padStart(2, '0')}M$deltaTxt · FROST ${s?.frostDays ?: 0}D · HDD ${s?.hdd18 ?: 0}"
+        val footTextY = fy + (footH - 7) / 2
+        BitmapFonts.drawText(buf, leftInfo, PAD + 9, footTextY, text)
+        val rightInfo = if (s?.wettestLabel != null) "WET ${s.wettestLabel} ${s.wettestMm.roundToInt()}MM" else snap.sourceBadge
+        BitmapFonts.drawText(buf, rightInfo, w - PAD - 9, footTextY, dim, align = BitmapFonts.Align.RIGHT)
     }
 
     private fun formatDaylightDelta(deltaSec: Int): String {
@@ -407,5 +368,7 @@ class DetailViewRenderer {
     companion object {
         const val HEADER_HEIGHT = 44
         const val TAB_HEIGHT = 28
+        const val PAD = 6
+        const val GAP = 6
     }
 }

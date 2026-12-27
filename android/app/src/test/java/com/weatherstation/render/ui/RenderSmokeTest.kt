@@ -21,7 +21,8 @@ class RenderSmokeTest {
             for (palette in WeatherPalettes.ALL) {
                 for (scene in DioramaRegistry.ALL) {
                     split.render(buf, palette, scene, snap, animTimeSec = 2.0f)
-                    split.render(buf, palette, scene, snap, animTimeSec = 2.1f)
+                    split.render(buf, palette, scene, snap, animTimeSec = 19.5f)
+                    split.render(buf, palette, scene, snap, animTimeSec = 24.0f)
                     assertTrue(buf.getPixel(10, h - 10) != 0)
                 }
                 for (win in HistoryWindow.values()) {

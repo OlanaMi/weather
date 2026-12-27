@@ -61,8 +61,7 @@ class WeatherStationView(context: Context) : View(context) {
     var snapshot: WeatherSnapshot = DemoWeatherFactory.snapshot()
         set(value) {
             if (value.generatedTsUtc != field.generatedTsUtc) {
-                historyCache.clear()
-                if (mode == Mode.DETAIL && activeWindow != HistoryWindow.H24) {
+                if (mode == Mode.DETAIL && !hasFreshHistory(activeWindow)) {
                     onRequestHistory?.invoke(activeWindow)
                 }
             }
@@ -71,6 +70,7 @@ class WeatherStationView(context: Context) : View(context) {
         }
 
     private val historyCache = LinkedHashMap<HistoryWindow, HistoryPayload>()
+    private val historyFetchedAtMs = HashMap<HistoryWindow, Long>()
     var activeWindow: HistoryWindow = HistoryWindow.H24
         private set
     var mode: Mode = Mode.SPLIT
@@ -97,6 +97,7 @@ class WeatherStationView(context: Context) : View(context) {
 
     fun putHistory(payload: HistoryPayload) {
         historyCache[payload.window] = payload
+        historyFetchedAtMs[payload.window] = SystemClock.elapsedRealtime()
         if (mode == Mode.DETAIL && activeWindow == payload.window) {
             invalidate()
         }
@@ -107,6 +108,11 @@ class WeatherStationView(context: Context) : View(context) {
         if (newMode == Mode.DETAIL) {
             lastDetailInteractionMs = SystemClock.elapsedRealtime()
             ensureHistoryRequested(activeWindow)
+            for (win in HistoryWindow.values()) {
+                if (win != activeWindow && !historyCache.containsKey(win)) {
+                    onRequestHistory?.invoke(win)
+                }
+            }
         }
         onModeChanged?.invoke(newMode)
         removeCallbacks(frameRunnable)
@@ -195,6 +201,7 @@ class WeatherStationView(context: Context) : View(context) {
                     activeWindow = tappedTab
                     ensureHistoryRequested(tappedTab)
                     invalidate()
+                    scheduleNextTick()
                 } else {
                     setMode(Mode.SPLIT)
                 }
@@ -203,9 +210,14 @@ class WeatherStationView(context: Context) : View(context) {
         return true
     }
 
+    private fun hasFreshHistory(window: HistoryWindow): Boolean {
+        if (!historyCache.containsKey(window)) return false
+        val fetchedAt = historyFetchedAtMs[window] ?: return false
+        return SystemClock.elapsedRealtime() - fetchedAt < HISTORY_TTL_MS
+    }
+
     private fun ensureHistoryRequested(window: HistoryWindow) {
-        if (window == HistoryWindow.H24) return
-        if (!historyCache.containsKey(window)) {
+        if (!hasFreshHistory(window)) {
             onRequestHistory?.invoke(window)
         }
     }
@@ -223,6 +235,7 @@ class WeatherStationView(context: Context) : View(context) {
 
     companion object {
         private const val FRAME_INTERVAL_MS = 66L // ~15 fps
-        private const val DETAIL_AUTO_RETURN_MS = 90_000L
+        private const val DETAIL_AUTO_RETURN_MS = 600_000L // 10 min
+        private const val HISTORY_TTL_MS = 300_000L // 5 min stale-while-revalidate
     }
 }

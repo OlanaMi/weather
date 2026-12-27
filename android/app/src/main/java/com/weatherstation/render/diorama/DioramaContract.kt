@@ -39,7 +39,8 @@ data class SceneState(
     val stale: Boolean,
     val tempC: Float = 12f,
     val gustKmh: Float = 0f,
-    val windDeg: Int = 0
+    val windDeg: Int = 0,
+    val month: Int = 6
 )
 
 /**
@@ -57,7 +58,10 @@ data class DioramaLayout(
     val shelterBounds: Rect?,
     val heroHudRect: Rect,
     val clockHudRect: Rect,
-    val actorStyle: ActorStyle = ActorStyle.WORKER
+    val actorStyle: ActorStyle = ActorStyle.WORKER,
+    val petRoamMinX: Int = 96,
+    val petRoamMaxX: Int = 544,
+    val birdPerches: List<Point> = emptyList()
 )
 
 /**

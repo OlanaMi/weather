@@ -311,3 +311,124 @@ def wmo_label(code: int | None) -> str:
     if code in (95, 96, 99):
         return "STORM"
     return "CLOUDY"
+
+
+def fit_seasonal_harmonic(
+    doy_means: list[tuple[int, float]],
+) -> tuple[float, float, float, float] | None:
+    """Fit 1st-harmonic seasonal normal: a0 + a1*cos(w*d) + b1*sin(w*d).
+
+    Returns (a0, a1, b1, residual_sigma). Falls back to flat mean when fewer
+    than 45 daily samples exist so early stations stay numerically stable.
+    """
+    if not doy_means:
+        return None
+    n = len(doy_means)
+    mean_y = sum(v for _, v in doy_means) / n
+    if n < 45:
+        var = sum((v - mean_y) ** 2 for _, v in doy_means) / max(1, n)
+        return (mean_y, 0.0, 0.0, max(1.0, math.sqrt(var)))
+
+    w = 2.0 * math.pi / 365.25
+    # Normal equations (X^T X) * beta = X^T y for 3x3 matrix.
+    a = [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
+    b = [0.0, 0.0, 0.0]
+    for doy, y in doy_means:
+        ang = w * doy
+        x = (1.0, math.cos(ang), math.sin(ang))
+        for i in range(3):
+            b[i] += x[i] * y
+            for j in range(3):
+                a[i][j] += x[i] * x[j]
+
+    # Gaussian elimination with partial pivoting.
+    m = [a[i] + [b[i]] for i in range(3)]
+    for col in range(3):
+        piv = max(range(col, 3), key=lambda r: abs(m[r][col]))
+        if abs(m[piv][col]) < 1e-9:
+            var = sum((v - mean_y) ** 2 for _, v in doy_means) / max(1, n)
+            return (mean_y, 0.0, 0.0, max(1.0, math.sqrt(var)))
+        m[col], m[piv] = m[piv], m[col]
+        div = m[col][col]
+        for j in range(col, 4):
+            m[col][j] /= div
+        for r in range(3):
+            if r == col:
+                continue
+            factor = m[r][col]
+            for j in range(col, 4):
+                m[r][j] -= factor * m[col][j]
+
+    a0, a1, b1 = m[0][3], m[1][3], m[2][3]
+    ss_res = 0.0
+    for doy, y in doy_means:
+        pred = a0 + a1 * math.cos(w * doy) + b1 * math.sin(w * doy)
+        ss_res += (y - pred) ** 2
+    sigma = max(1.0, math.sqrt(ss_res / max(1, n - 3)))
+    return (a0, a1, b1, sigma)
+
+
+def eval_seasonal_harmonic(doy: int, params: tuple[float, float, float, float]) -> float:
+    a0, a1, b1, _ = params
+    ang = 2.0 * math.pi * doy / 365.25
+    return a0 + a1 * math.cos(ang) + b1 * math.sin(ang)
+
+
+def synoptic_headline(
+    front_points: list[dict[str, Any]],
+    baro_delta_3h: float | None,
+    baro_delta_24h: float | None,
+    now_ts: int,
+) -> dict[str, str]:
+    """Synthesize a compact rule-based synoptic regime banner for the FRONT tab."""
+    fwd = [p for p in front_points if int(p.get("ts_utc", 0)) >= now_ts]
+    if not fwd:
+        return {"text": "WAITING FOR SYNOPTIC SERIES", "tone": "ok"}
+
+    now_p = next((p.get("pressure_hpa") for p in fwd if p.get("pressure_hpa") is not None), None)
+    min_p_pt = min((p for p in fwd if p.get("pressure_hpa") is not None), key=lambda p: p["pressure_hpa"], default=None)
+    max_p_pt = max((p for p in fwd if p.get("pressure_hpa") is not None), key=lambda p: p["pressure_hpa"], default=None)
+    wet_pt = next((p for p in fwd if (p.get("precip_mm") or 0.0) >= 0.2), None)
+    peak_gust = max((p.get("gust_kmh") or 0.0 for p in fwd), default=0.0)
+
+    parts: list[str] = []
+    tone = "ok"
+    if (baro_delta_3h is not None and baro_delta_3h <= -2.0) or (
+        now_p is not None and min_p_pt is not None and (min_p_pt["pressure_hpa"] - now_p) <= -6.0
+    ):
+        hrs = max(0, int(round((int(min_p_pt["ts_utc"]) - now_ts) / 3600.0))) if min_p_pt else 0
+        parts.append("APPROACHING TROUGH")
+        if min_p_pt is not None:
+            parts.append(f"MIN {round(min_p_pt['pressure_hpa'])} HPA +{hrs}H")
+        tone = "alert"
+    elif (baro_delta_3h is not None and baro_delta_3h >= 2.0) or (
+        baro_delta_24h is not None and baro_delta_24h >= 6.0
+    ):
+        parts.append("BUILDING RIDGE")
+        if max_p_pt is not None:
+            parts.append(f"PEAK {round(max_p_pt['pressure_hpa'])} HPA")
+        tone = "ok"
+    elif baro_delta_24h is not None and baro_delta_24h <= -6.0:
+        parts.append("POST-DROP UNSETTLED")
+        tone = "warn"
+    elif now_p is not None and now_p >= 1020.0:
+        parts.append("HIGH PRESSURE CALM")
+        tone = "ok"
+    elif now_p is not None and now_p <= 1002.0:
+        parts.append("LOW PRESSURE AREA")
+        tone = "warn"
+    else:
+        parts.append("STEADY ZONAL FLOW")
+
+    if wet_pt is not None:
+        w_hrs = max(0, int(round((int(wet_pt["ts_utc"]) - now_ts) / 3600.0)))
+        parts.append("PRECIP NOW" if w_hrs == 0 else f"RAIN +{w_hrs}H")
+        if tone == "ok":
+            tone = "warn"
+    elif peak_gust >= 40.0:
+        parts.append(f"GUSTS {round(peak_gust)} KMH")
+        tone = "warn" if tone == "ok" else tone
+    else:
+        parts.append("MOSTLY DRY 48H")
+
+    return {"text": " · ".join(parts)[:54], "tone": tone}

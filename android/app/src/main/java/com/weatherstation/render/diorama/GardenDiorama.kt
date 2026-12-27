@@ -32,7 +32,15 @@ class GardenDiorama : DioramaScene {
             shelterBounds = Rect(ghRight - 2, groundY - 44, ghRight + 28, groundY),
             heroHudRect = Rect(14, 12, 270, 96),
             clockHudRect = Rect(width - 210, 12, width - 14, 96),
-            actorStyle = ActorStyle.GARDENER
+            actorStyle = ActorStyle.GARDENER,
+            petRoamMinX = 126,
+            petRoamMaxX = 552,
+            birdPerches = listOf(
+                Point(578, groundY - 53),
+                Point(118, groundY - 53),
+                Point(418, groundY - 21),
+                Point(58, groundY - 53)
+            )
         )
     }
 
@@ -123,14 +131,14 @@ class GardenDiorama : DioramaScene {
 
         // Wind-swaying trees
         val sway = ((state.windX * 0.08f) * sin(state.animTimeSec * 1.9f)).roundToInt().coerceIn(-4, 4)
-        drawPine(buf, 58, g, sway, palette, state.snowCover > 0.1f, frosty)
-        drawPine(buf, 118, g, sway, palette, state.snowCover > 0.1f, frosty)
-        drawOak(buf, 570, g, sway, palette, state.tempC, state.snowCover > 0.1f, frosty, state.isNight)
+        drawPine(buf, 58, g, sway, palette, state.snowCover > 0.1f, frosty, state.isNight)
+        drawPine(buf, 118, g, sway, palette, state.snowCover > 0.1f, frosty, state.isNight)
+        drawOak(buf, 570, g, sway, palette, state.month, state.tempC, state.snowCover > 0.1f, frosty, state.isNight)
 
         // Small flowering shrub cluster near right fence
         buf.fillCircle(526, g - 4, 6, tDk)
         buf.fillCircle(524, g - 5, 4, tMd)
-        if (state.tempC > 6f) {
+        if (state.month in 4..9 && state.tempC > 6f) {
             buf.setPixel(523, g - 6, palette.colorAt(WeatherPalettes.SUN))
             buf.setPixel(527, g - 4, palette.colorAt(WeatherPalettes.ALERT))
         }
@@ -261,6 +269,46 @@ class GardenDiorama : DioramaScene {
         }
     }
 
+    private data class BarkPalette(val dk: Int, val md: Int, val hi: Int)
+
+    private fun barkColors(palette: WeatherPalette, isNight: Boolean): BarkPalette {
+        if (palette.id != WeatherPalettes.WORKSHOP_DAY.id) {
+            return BarkPalette(
+                dk = palette.colorAt(WeatherPalettes.TERRAIN_DARK),
+                md = palette.colorAt(WeatherPalettes.STRUCT_MID),
+                hi = palette.colorAt(WeatherPalettes.STRUCT_LIGHT)
+            )
+        }
+        return if (isNight) {
+            BarkPalette(
+                dk = 0xFF2B2018.toInt(),
+                md = 0xFF3E2E23.toInt(),
+                hi = 0xFF523D2F.toInt()
+            )
+        } else {
+            BarkPalette(
+                dk = 0xFF543F31.toInt(),
+                md = 0xFF745A47.toInt(),
+                hi = 0xFF93765F.toInt()
+            )
+        }
+    }
+
+    private fun drawLimb2px(
+        buf: PixelBuffer,
+        x0: Int,
+        y0: Int,
+        x1: Int,
+        y1: Int,
+        bark: BarkPalette,
+        snow: Int,
+        dustSnow: Boolean
+    ) {
+        buf.drawLine(x0, y0, x1, y1, bark.dk)
+        buf.drawLine(x0, y0 - 1, x1, y1 - 1, bark.md)
+        if (dustSnow && y1 <= y0) buf.drawLine(x0, y0 - 2, x1, y1 - 2, snow)
+    }
+
     private fun drawPine(
         buf: PixelBuffer,
         cx: Int,
@@ -268,15 +316,19 @@ class GardenDiorama : DioramaScene {
         sway: Int,
         palette: WeatherPalette,
         snowy: Boolean,
-        frosty: Boolean
+        frosty: Boolean,
+        isNight: Boolean
     ) {
         val dk = palette.colorAt(WeatherPalettes.NATURE_DARK)
         val md = palette.colorAt(WeatherPalettes.NATURE_MID)
         val lt = palette.colorAt(WeatherPalettes.NATURE_LIGHT)
-        val trunk = palette.colorAt(WeatherPalettes.TERRAIN_DARK)
+        val bark = barkColors(palette, isNight)
         val snow = palette.colorAt(WeatherPalettes.SNOW)
 
-        buf.fillRect(cx - 3, groundY - 14, 6, 14, trunk)
+        buf.fillRect(cx - 3, groundY - 14, 6, 14, bark.dk)
+        buf.fillRect(cx - 2, groundY - 14, 2, 13, bark.md)
+        buf.setPixel(cx - 4, groundY - 1, bark.dk)
+        buf.setPixel(cx + 3, groundY - 1, bark.dk)
         for (tier in 0..3) {
             val baseY = groundY - 11 - tier * 10
             val maxW = 34 - tier * 6
@@ -306,41 +358,88 @@ class GardenDiorama : DioramaScene {
         groundY: Int,
         sway: Int,
         palette: WeatherPalette,
+        month: Int,
         tempC: Float,
         snowy: Boolean,
         frosty: Boolean,
         isNight: Boolean
     ) {
-        val trunk = palette.colorAt(WeatherPalettes.TERRAIN_DARK)
-        val trunkLt = palette.colorAt(WeatherPalettes.STRUCT_MID)
+        val bark = barkColors(palette, isNight)
         val snow = palette.colorAt(WeatherPalettes.SNOW)
+        val dustSnow = snowy || frosty
 
-        // Gnarled trunk with root flare
-        buf.fillRect(cx - 7, groundY - 4, 14, 4, trunk)
-        buf.fillRect(cx - 5, groundY - 32, 10, 32, trunk)
-        buf.fillRect(cx - 3, groundY - 28, 2, 24, trunkLt)
+        // Clean gently flared trunk (warm chestnut mid-tone, light left edge, narrow right shadow)
+        for (dy in 0..27) {
+            val y = groundY - 1 - dy
+            val halfW = when {
+                dy == 0 -> 6
+                dy == 1 -> 5
+                dy in 2..3 -> 4
+                dy in 4..17 -> 3
+                else -> 2
+            }
+            val left = cx - halfW
+            val width = halfW * 2
+            buf.fillRect(left, y, width, 1, bark.md)
+            buf.setPixel(left, y, bark.hi)
+            if (halfW >= 3) buf.setPixel(left + width - 1, y, bark.dk)
+            if (halfW >= 4) buf.setPixel(left + width - 2, y, bark.dk)
+        }
+        buf.setPixel(cx - 7, groundY - 1, bark.md)
+        buf.setPixel(cx + 6, groundY - 1, bark.dk)
 
-        // Temperature-reactive canopy
-        if (tempC <= 2.0f) {
-            // Bare winter branches
-            val br = trunk
-            buf.drawLine(cx, groundY - 30, cx - 18 + sway, groundY - 52, br)
-            buf.drawLine(cx - 10 + sway / 2, groundY - 41, cx - 22 + sway, groundY - 44, br)
-            buf.drawLine(cx, groundY - 32, cx + 16 + sway, groundY - 54, br)
-            buf.drawLine(cx + 9 + sway / 2, groundY - 44, cx + 22 + sway, groundY - 48, br)
-            buf.drawLine(cx, groundY - 32, cx + sway, groundY - 62, br)
-            buf.drawLine(cx + sway / 2, groundY - 48, cx - 8 + sway, groundY - 60, br)
-            if (snowy || frosty) {
-                buf.drawLine(cx, groundY - 31, cx - 18 + sway, groundY - 53, snow)
-                buf.drawLine(cx, groundY - 33, cx + 16 + sway, groundY - 55, snow)
+        val s1 = sway / 3
+        val s2 = (sway * 2) / 3
+
+        // Calendar-month seasonal canopy (cold March holds off leaf-out)
+        val isBare = month == 12 || month == 1 || month == 2 || (month == 3 && tempC <= 4.0f)
+        if (isBare) {
+            // Three gentle upward Y-limbs forming a light, rounded winter dome
+            drawLimb2px(buf, cx - 1, groundY - 26, cx - 11 + s1, groundY - 37, bark, snow, dustSnow)
+            drawLimb2px(buf, cx - 11 + s1, groundY - 37, cx - 19 + s2, groundY - 46, bark, snow, dustSnow)
+
+            drawLimb2px(buf, cx, groundY - 27, cx + 1 + s1, groundY - 41, bark, snow, dustSnow)
+            drawLimb2px(buf, cx + 1 + s1, groundY - 41, cx - 4 + s2, groundY - 54, bark, snow, dustSnow)
+
+            drawLimb2px(buf, cx + 1, groundY - 26, cx + 12 + s1, groundY - 36, bark, snow, dustSnow)
+            drawLimb2px(buf, cx + 12 + s1, groundY - 36, cx + 20 + s2, groundY - 45, bark, snow, dustSnow)
+
+            // Crisp 1px upward-forking secondary twigs inside a friendly rounded outline
+            val twM = bark.md
+            val twD = bark.dk
+            buf.drawLine(cx - 11 + s1, groundY - 38, cx - 13 + s2, groundY - 48, twM)
+            buf.drawLine(cx - 19 + s2, groundY - 47, cx - 22 + s2, groundY - 51, twD)
+            buf.drawLine(cx - 19 + s2, groundY - 47, cx - 15 + s2, groundY - 52, twM)
+
+            buf.drawLine(cx - 6 + s1, groundY - 33, cx - 7 + s2, groundY - 44, twM)
+            buf.drawLine(cx + 1 + s1, groundY - 42, cx + 8 + s2, groundY - 53, twM)
+            buf.drawLine(cx - 4 + s2, groundY - 55, cx - 9 + s2, groundY - 60, twD)
+            buf.drawLine(cx - 4 + s2, groundY - 55, cx + 1 + s2, groundY - 61, twM)
+            buf.drawLine(cx + 8 + s2, groundY - 53, cx + 12 + s2, groundY - 58, twD)
+
+            buf.drawLine(cx + 12 + s1, groundY - 37, cx + 14 + s2, groundY - 47, twM)
+            buf.drawLine(cx + 20 + s2, groundY - 46, cx + 22 + s2, groundY - 51, twD)
+            buf.drawLine(cx + 20 + s2, groundY - 46, cx + 17 + s2, groundY - 52, twM)
+
+            if (dustSnow) {
+                buf.setPixel(cx - 15 + s2, groundY - 53, snow)
+                buf.setPixel(cx - 9 + s2, groundY - 61, snow)
+                buf.setPixel(cx + 1 + s2, groundY - 62, snow)
+                buf.setPixel(cx + 12 + s2, groundY - 59, snow)
+                buf.setPixel(cx + 17 + s2, groundY - 53, snow)
             }
             return
         }
 
-        val isCool = tempC <= 9.0f && palette.id == WeatherPalettes.WORKSHOP_DAY.id
-        val dk = if (isCool) (if (isNight) 0xFF362D1D.toInt() else 0xFF56472B.toInt()) else palette.colorAt(WeatherPalettes.NATURE_DARK)
-        val md = if (isCool) (if (isNight) 0xFF5C4624.toInt() else 0xFF8C6B38.toInt()) else palette.colorAt(WeatherPalettes.NATURE_MID)
-        val lt = if (isCool) (if (isNight) 0xFF8F6530.toInt() else 0xFFC89448.toInt()) else palette.colorAt(WeatherPalettes.NATURE_LIGHT)
+        // Primary limb stubs tucked behind the leafy crown for natural structure
+        drawLimb2px(buf, cx - 1, groundY - 26, cx - 10 + s1, groundY - 36, bark, snow, false)
+        drawLimb2px(buf, cx, groundY - 27, cx + 1 + s1, groundY - 38, bark, snow, false)
+        drawLimb2px(buf, cx + 1, groundY - 26, cx + 11 + s1, groundY - 35, bark, snow, false)
+
+        val isAutumn = (month == 10 || month == 11) && palette.id == WeatherPalettes.WORKSHOP_DAY.id
+        val dk = if (isAutumn) (if (isNight) 0xFF362D1D.toInt() else 0xFF56472B.toInt()) else palette.colorAt(WeatherPalettes.NATURE_DARK)
+        val md = if (isAutumn) (if (isNight) 0xFF5C4624.toInt() else 0xFF8C6B38.toInt()) else palette.colorAt(WeatherPalettes.NATURE_MID)
+        val lt = if (isAutumn) (if (isNight) 0xFF8F6530.toInt() else 0xFFC89448.toInt()) else palette.colorAt(WeatherPalettes.NATURE_LIGHT)
 
         buf.fillCircle(cx + sway, groundY - 46, 25, dk)
         buf.fillCircle(cx + sway - 10, groundY - 49, 17, md)

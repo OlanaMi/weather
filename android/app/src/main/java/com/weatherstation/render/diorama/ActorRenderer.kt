@@ -23,6 +23,7 @@ object ActorRenderer {
             drawWatcher(buf, palette, layout, anchor, state)
         }
         drawCat(buf, palette, layout, state)
+        drawBird(buf, palette, layout, state)
     }
 
     private fun drawWatcher(
@@ -171,16 +172,25 @@ object ActorRenderer {
         val raining = state.precipKind != PrecipKind.NONE && state.precipKind != PrecipKind.SNOW
         val target = if (raining && layout.petShelterAnchor != null) layout.petShelterAnchor else home
 
-        // Gentle deterministic stroll when dry, or curled sleeping nap
-        val cyc = state.animTimeSec % 22f
+        // Deterministic 76s multi-stop stroll across the full scene when dry, or shelter nap in rain
+        val cyc = state.animTimeSec % 76f
+        val leftSpot = layout.petRoamMinX.coerceAtMost(home.x)
+        val rightSpot = layout.petRoamMaxX.coerceAtLeast(home.x + 24)
+        val midSpot = (home.x + rightSpot) / 2
         val pose = if (raining || layout.petShelterAnchor == null) {
-            CatPose(target.x, walking = false, facingRight = true, sleeping = state.windKmh < 20f && cyc > 8f)
+            CatPose(target.x, walking = false, facingRight = true, sleeping = state.windKmh < 20f && (cyc % 22f) > 8f)
         } else {
+            fun lerp(a: Int, b: Int, t: Float): Int = (a + (b - a) * t.coerceIn(0f, 1f)).roundToInt()
             when {
-                cyc < 9f -> CatPose(target.x, walking = false, facingRight = true, sleeping = true)
-                cyc < 12f -> CatPose(target.x + ((cyc - 9f) / 3f * 16f).roundToInt(), walking = true, facingRight = true, sleeping = false)
-                cyc < 18f -> CatPose(target.x + 16, walking = false, facingRight = true, sleeping = false)
-                else -> CatPose(target.x + 16 - ((cyc - 18f) / 4f * 16f).roundToInt(), walking = true, facingRight = false, sleeping = false)
+                cyc < 11f -> CatPose(home.x, walking = false, facingRight = true, sleeping = true)
+                cyc < 20f -> CatPose(lerp(home.x, rightSpot, (cyc - 11f) / 9f), walking = true, facingRight = true, sleeping = false)
+                cyc < 29f -> CatPose(rightSpot, walking = false, facingRight = true, sleeping = false)
+                cyc < 42f -> CatPose(lerp(rightSpot, leftSpot, (cyc - 29f) / 13f), walking = true, facingRight = false, sleeping = false)
+                cyc < 50f -> CatPose(leftSpot, walking = false, facingRight = true, sleeping = false)
+                cyc < 58f -> CatPose(lerp(leftSpot, midSpot, (cyc - 50f) / 8f), walking = true, facingRight = true, sleeping = false)
+                cyc < 66f -> CatPose(midSpot, walking = false, facingRight = true, sleeping = false)
+                cyc < 71f -> CatPose(lerp(midSpot, home.x, (cyc - 66f) / 5f), walking = true, facingRight = false, sleeping = false)
+                else -> CatPose(home.x, walking = false, facingRight = true, sleeping = true)
             }
         }
         val cx = pose.x
@@ -234,5 +244,111 @@ object ActorRenderer {
             buf.fillRect(cx + 6, y - 5 + tailWag, 3, 2, fur)
             buf.fillRect(cx + 8, y - 8 + tailWag, 2, 4, fur)
         }
+    }
+
+    /** Intermittent visiting songbird (robin) that flies in, perches on trees/props, and takes off. */
+    private fun drawBird(
+        buf: PixelBuffer,
+        palette: WeatherPalette,
+        layout: DioramaLayout,
+        state: SceneState
+    ) {
+        if (layout.birdPerches.isEmpty()) return
+        if (state.isNight || state.precipKind == PrecipKind.STORM || state.precipIntensity >= 0.7f || state.windKmh >= 42f) {
+            return
+        }
+        val cycleSec = 44f
+        val cycleIdx = (state.animTimeSec / cycleSec).toInt()
+        val t = state.animTimeSec % cycleSec
+        if (t < 18f || t >= 40f) return
+
+        val perch = layout.birdPerches[cycleIdx % layout.birdPerches.size]
+        val fromLeft = (cycleIdx % 2 == 0)
+        val isDay = palette.id == WeatherPalettes.WORKSHOP_DAY.id
+        val backCol = if (isDay) 0xFF5A4E46.toInt() else palette.colorAt(WeatherPalettes.STRUCT_LIGHT)
+        val breastCol = if (isDay) palette.colorAt(WeatherPalettes.ALERT) else palette.colorAt(WeatherPalettes.GLOW_CORE)
+        val bellyCol = if (isDay) palette.colorAt(WeatherPalettes.SNOW) else palette.colorAt(WeatherPalettes.TEXT)
+        val outline = palette.colorAt(WeatherPalettes.OUTLINE)
+
+        when {
+            t < 21.5f -> {
+                val u = (t - 18f) / 3.5f
+                val ease = 1f - (1f - u) * (1f - u)
+                val startX = if (fromLeft) -12f else (layout.width + 12f)
+                val startY = (perch.y - 42).toFloat()
+                val bx = (startX + (perch.x - startX) * ease).roundToInt()
+                val by = (startY + (perch.y - startY) * ease - sin(u * Math.PI).toFloat() * 14f).roundToInt()
+                val wingUp = ((state.animTimeSec * 9f).toInt() % 2 == 0)
+                drawFlyingBird(buf, bx, by, fromLeft, wingUp, backCol, breastCol, outline)
+            }
+            t < 36.5f -> {
+                val lookRight = ((t * 0.45f).toInt() % 3 != 0)
+                val tailUp = ((t * 1.4f).toInt() % 5 == 0)
+                drawPerchedBird(buf, perch.x, perch.y, lookRight, tailUp, backCol, breastCol, bellyCol, outline)
+            }
+            else -> {
+                val u = (t - 36.5f) / 3.5f
+                val ease = u * u
+                val goRight = fromLeft
+                val endX = if (goRight) (layout.width + 14f) else -14f
+                val endY = (perch.y - 48).toFloat()
+                val bx = (perch.x + (endX - perch.x) * ease).roundToInt()
+                val by = (perch.y + (endY - perch.y) * u - sin(u * Math.PI).toFloat() * 10f).roundToInt()
+                val wingUp = ((state.animTimeSec * 9f).toInt() % 2 == 0)
+                drawFlyingBird(buf, bx, by, goRight, wingUp, backCol, breastCol, outline)
+            }
+        }
+    }
+
+    private fun drawFlyingBird(
+        buf: PixelBuffer,
+        bx: Int,
+        by: Int,
+        facingRight: Boolean,
+        wingUp: Boolean,
+        backCol: Int,
+        breastCol: Int,
+        outline: Int
+    ) {
+        val dir = if (facingRight) 1 else -1
+        buf.fillRect(bx - 2, by - 1, 5, 3, backCol)
+        buf.setPixel(bx + dir * 2, by, breastCol)
+        buf.setPixel(bx + dir * 3, by - 1, outline)
+        buf.setPixel(bx - dir * 3, by, backCol)
+        if (wingUp) {
+            buf.fillRect(bx - 1, by - 4, 2, 3, backCol)
+            buf.setPixel(bx - dir, by - 5, backCol)
+        } else {
+            buf.fillRect(bx - 1, by + 2, 2, 2, backCol)
+        }
+    }
+
+    private fun drawPerchedBird(
+        buf: PixelBuffer,
+        px: Int,
+        py: Int,
+        facingRight: Boolean,
+        tailUp: Boolean,
+        backCol: Int,
+        breastCol: Int,
+        bellyCol: Int,
+        outline: Int
+    ) {
+        // Tiny legs resting directly on perch (py)
+        buf.setPixel(px - 1, py - 1, outline)
+        buf.setPixel(px + 1, py - 1, outline)
+        val dir = if (facingRight) 1 else -1
+        // Plump ~6x4 robin body
+        buf.fillRect(px - 2, py - 4, 5, 3, backCol)
+        buf.fillRect(px - 1 + dir, py - 3, 2, 2, breastCol)
+        buf.setPixel(px, py - 2, bellyCol)
+        // Head + eye + tiny beak
+        buf.fillRect(px + (if (facingRight) 1 else -2), py - 6, 3, 3, backCol)
+        buf.setPixel(px + (if (facingRight) 2 else -2), py - 5, outline)
+        buf.setPixel(px + (if (facingRight) 4 else -3), py - 5, outline)
+        // Tail flick
+        val ty = if (tailUp) py - 5 else py - 4
+        buf.setPixel(px - dir * 3, ty, backCol)
+        buf.setPixel(px - dir * 4, ty - 1, backCol)
     }
 }

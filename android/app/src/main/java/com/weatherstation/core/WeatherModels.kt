@@ -20,10 +20,10 @@ enum class PrecipKind {
 }
 
 enum class HistoryWindow(val queryKey: String, val label: String) {
-    H24("24h", "24H"),
-    D7("7d", "7D"),
-    D30("30d", "30D"),
-    Y1("1y", "1Y")
+    H24("24h", "FRONT"),
+    D7("7d", "WEEK"),
+    D30("30d", "REGIME"),
+    Y1("1y", "CLIMATE")
 }
 
 data class HourlyPoint(
@@ -38,7 +38,45 @@ data class HourlyPoint(
     val dewPointC: Double? = null,
     val windKmh: Double? = null,
     val gustKmh: Double? = null,
-    val cloudPct: Int? = null
+    val cloudPct: Int? = null,
+    val relH: Int? = null
+)
+
+data class PhasePoint(
+    val relH: Int,
+    val tempC: Double,
+    val pressureHpa: Double,
+    val isForecast: Boolean
+)
+
+data class CloudDot(
+    val tempC: Double,
+    val pressureHpa: Double
+)
+
+data class RibbonPoint(
+    val relH: Int,
+    val tempC: Double?,
+    val dewPointC: Double?,
+    val pressureHpa: Double?,
+    val precipMm: Double,
+    val gustKmh: Double?,
+    val isForecast: Boolean
+)
+
+data class RegimeStats(
+    val dryStreakDays: Int,
+    val wetStreakDays: Int,
+    val dpDryPct: Int,
+    val dpComfPct: Int,
+    val dpMuggyPct: Int,
+    val medianDtrC: Double?
+)
+
+data class ProbeHealth(
+    val batteryV: Double?,
+    val rssiDbm: Int?,
+    val coveragePct: Double
 )
 
 data class DailyBar(
@@ -47,7 +85,10 @@ data class DailyBar(
     val tempMin: Double?,
     val tempMean: Double?,
     val tempMax: Double?,
-    val precipMm: Double
+    val precipMm: Double,
+    val normC: Double? = null,
+    val anomC: Double? = null,
+    val cumPrecipMm: Double? = null
 )
 
 data class ForecastDay(
@@ -99,7 +140,12 @@ data class HistorySummary(
     val baroDelta24h: Double? = null,
     val windMeanKmh: Double? = null,
     val rhMin: Int? = null,
-    val rhMax: Int? = null
+    val rhMax: Int? = null,
+    val phaseRefTempC: Double? = null,
+    val phaseRefPresHpa: Double? = null,
+    val ref30dP10C: Double? = null,
+    val ref30dP90C: Double? = null,
+    val normSigmaC: Double? = null
 )
 
 data class HistoryPayload(
@@ -110,7 +156,17 @@ data class HistoryPayload(
     val summary: HistorySummary,
     val forecastDays: List<ForecastDay> = emptyList(),
     val diurnal30d: List<DiurnalHour> = emptyList(),
-    val monthlyPrecip: List<MonthlyPrecip> = emptyList()
+    val monthlyPrecip: List<MonthlyPrecip> = emptyList(),
+    val frontPoints: List<HourlyPoint> = emptyList(),
+    val phasePoints: List<PhasePoint> = emptyList(),
+    val phaseCloud: List<CloudDot> = emptyList(),
+    val synopticBannerText: String? = null,
+    val synopticBannerTone: String? = null,
+    val ribbon3h: List<RibbonPoint> = emptyList(),
+    val matrix30x24: List<List<Double?>> = emptyList(),
+    val regimeStats: RegimeStats? = null,
+    val probeBias24h: List<Double?> = emptyList(),
+    val probeHealth: ProbeHealth? = null
 )
 
 data class WeatherSnapshot(
@@ -204,7 +260,22 @@ data class WeatherSnapshot(
     val snowCover: Float
         get() = if (precipKind == PrecipKind.SNOW || tempC <= 0.0 && precipIntensity > 0f) 0.9f else 0f
 
+    val localMonth: Int
+        get() {
+            val prefix = todayLabel?.trim()?.take(3)?.uppercase(Locale.US)
+            val idx = MONTH_ABBREVS.indexOf(prefix)
+            if (idx >= 0) return idx + 1
+            val cal = java.util.Calendar.getInstance()
+            if (generatedTsUtc > 0L) cal.timeInMillis = generatedTsUtc * 1000L
+            return cal.get(java.util.Calendar.MONTH) + 1
+        }
+
     companion object {
+        private val MONTH_ABBREVS = listOf(
+            "JAN", "FEB", "MAR", "APR", "MAY", "JUN",
+            "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"
+        )
+
         fun precipKindForWmo(code: Int): PrecipKind = when (code) {
             51, 53, 55, 56, 57 -> PrecipKind.DRIZZLE
             61, 63, 65, 66, 67, 80, 81, 82 -> PrecipKind.RAIN
@@ -301,12 +372,40 @@ data class WeatherSnapshot(
             val winKey = root.optString("window") ?: fallbackWindow.queryKey
             val win = HistoryWindow.values().firstOrNull { it.queryKey == winKey } ?: fallbackWindow
             val pts = parseHourlyPoints(root.optList("points"))
+            val frontPts = parseHourlyPoints(root.optList("front_points"))
+            val phasePts = parsePhasePoints(root.optList("phase_points"))
+            val phaseCloud = parseCloudDots(root.optList("phase_cloud"))
+            val bannerObj = root.optObject("synoptic_banner")
+            val ribbon = parseRibbonPoints(root.optList("ribbon_3h"))
             val bars = parseDailyBars(root.optList("bars"))
             val summary = parseSummary(root.optObject("summary"))
             val fDays = parseForecastDays(root.optList("forecast_days"))
             val diurnal = parseDiurnalHours(root.optList("diurnal_30d"))
             val monthly = parseMonthlyPrecip(root.optList("monthly_precip"))
-            return HistoryPayload(version, win, pts, bars, summary, fDays, diurnal, monthly)
+            val matrix = parseMatrix30x24(root.optList("matrix_30x24"))
+            val regime = parseRegimeStats(root.optObject("regime_stats"))
+            val probeBias = root.optList("probe_bias_24h")?.map { (it as? Number)?.toDouble() } ?: emptyList()
+            val probeHealth = parseProbeHealth(root.optObject("probe_health"))
+            return HistoryPayload(
+                schemaVersion = version,
+                window = win,
+                points24h = pts,
+                bars = bars,
+                summary = summary,
+                forecastDays = fDays,
+                diurnal30d = diurnal,
+                monthlyPrecip = monthly,
+                frontPoints = frontPts,
+                phasePoints = phasePts,
+                phaseCloud = phaseCloud,
+                synopticBannerText = bannerObj?.optString("text"),
+                synopticBannerTone = bannerObj?.optString("tone"),
+                ribbon3h = ribbon,
+                matrix30x24 = matrix,
+                regimeStats = regime,
+                probeBias24h = probeBias,
+                probeHealth = probeHealth
+            )
         }
 
         private fun parseHourlyPoints(list: List<Any?>?): List<HourlyPoint> {
@@ -327,9 +426,86 @@ data class WeatherSnapshot(
                     dewPointC = m.optDouble("dew_point_c"),
                     windKmh = m.optDouble("wind_kmh"),
                     gustKmh = m.optDouble("gust_kmh"),
-                    cloudPct = m.optInt("cloud_pct")
+                    cloudPct = m.optInt("cloud_pct"),
+                    relH = m.optInt("rel_h")
                 )
             }
+        }
+
+        private fun parsePhasePoints(list: List<Any?>?): List<PhasePoint> {
+            if (list == null) return emptyList()
+            return list.mapNotNull { item ->
+                val o = item as? Map<*, *> ?: return@mapNotNull null
+                @Suppress("UNCHECKED_CAST")
+                val m = o as Map<String, Any?>
+                val t = m.optDouble("temp_c") ?: return@mapNotNull null
+                val p = m.optDouble("pressure_hpa") ?: return@mapNotNull null
+                PhasePoint(
+                    relH = m.optInt("rel_h") ?: 0,
+                    tempC = t,
+                    pressureHpa = p,
+                    isForecast = m.optBool("is_forecast") ?: false
+                )
+            }
+        }
+
+        private fun parseCloudDots(list: List<Any?>?): List<CloudDot> {
+            if (list == null) return emptyList()
+            return list.mapNotNull { item ->
+                val o = item as? Map<*, *> ?: return@mapNotNull null
+                @Suppress("UNCHECKED_CAST")
+                val m = o as Map<String, Any?>
+                val t = m.optDouble("temp_c") ?: return@mapNotNull null
+                val p = m.optDouble("pressure_hpa") ?: return@mapNotNull null
+                CloudDot(t, p)
+            }
+        }
+
+        private fun parseRibbonPoints(list: List<Any?>?): List<RibbonPoint> {
+            if (list == null) return emptyList()
+            return list.mapNotNull { item ->
+                val o = item as? Map<*, *> ?: return@mapNotNull null
+                @Suppress("UNCHECKED_CAST")
+                val m = o as Map<String, Any?>
+                RibbonPoint(
+                    relH = m.optInt("rel_h") ?: 0,
+                    tempC = m.optDouble("temp_c"),
+                    dewPointC = m.optDouble("dew_point_c"),
+                    pressureHpa = m.optDouble("pressure_hpa"),
+                    precipMm = m.optDouble("precip_mm") ?: 0.0,
+                    gustKmh = m.optDouble("gust_kmh"),
+                    isForecast = m.optBool("is_forecast") ?: false
+                )
+            }
+        }
+
+        private fun parseMatrix30x24(list: List<Any?>?): List<List<Double?>> {
+            if (list == null) return emptyList()
+            return list.mapNotNull { row ->
+                val r = row as? List<*> ?: return@mapNotNull null
+                r.map { (it as? Number)?.toDouble() }
+            }
+        }
+
+        private fun parseRegimeStats(o: Map<String, Any?>?): RegimeStats? {
+            if (o == null) return null
+            return RegimeStats(
+                dryStreakDays = o.optInt("dry_streak_days") ?: 0,
+                wetStreakDays = o.optInt("wet_streak_days") ?: 0,
+                dpDryPct = o.optInt("dp_dry_pct") ?: 0,
+                dpComfPct = o.optInt("dp_comf_pct") ?: 0,
+                dpMuggyPct = o.optInt("dp_muggy_pct") ?: 0,
+                medianDtrC = o.optDouble("median_dtr_c")
+            )
+        }
+
+        private fun parseProbeHealth(o: Map<String, Any?>?): ProbeHealth? {
+            if (o == null) return null
+            return ProbeHealth(
+                batteryV = o.optDouble("battery_v"),
+                rssiDbm = o.optInt("rssi_dbm"),
+                coveragePct = o.optDouble("coverage_pct") ?: 0.0
+            )
         }
 
         private fun parseDailyBars(list: List<Any?>?): List<DailyBar> {
@@ -344,7 +520,10 @@ data class WeatherSnapshot(
                     tempMin = m.optDouble("temp_min"),
                     tempMean = m.optDouble("temp_mean"),
                     tempMax = m.optDouble("temp_max"),
-                    precipMm = m.optDouble("precip_mm") ?: 0.0
+                    precipMm = m.optDouble("precip_mm") ?: 0.0,
+                    normC = m.optDouble("norm_c"),
+                    anomC = m.optDouble("anom_c"),
+                    cumPrecipMm = m.optDouble("cum_precip_mm")
                 )
             }
         }
@@ -425,7 +604,12 @@ data class WeatherSnapshot(
             baroDelta24h = o?.optDouble("baro_delta_24h"),
             windMeanKmh = o?.optDouble("wind_mean_kmh"),
             rhMin = o?.optInt("rh_min"),
-            rhMax = o?.optInt("rh_max")
+            rhMax = o?.optInt("rh_max"),
+            phaseRefTempC = o?.optDouble("phase_ref_temp_c"),
+            phaseRefPresHpa = o?.optDouble("phase_ref_pres_hpa"),
+            ref30dP10C = o?.optDouble("ref_30d_p10_c"),
+            ref30dP90C = o?.optDouble("ref_30d_p90_c"),
+            normSigmaC = o?.optDouble("norm_sigma_c")
         )
     }
 }
@@ -526,7 +710,57 @@ object DemoWeatherFactory {
     fun history(window: HistoryWindow): HistoryPayload {
         val snap = snapshot()
         if (window == HistoryWindow.H24) {
-            return HistoryPayload(SUPPORTED_SCHEMA_VERSION, window, snap.curve24h, emptyList(), snap.summary24h)
+            val frontPts = (-12..48).map { rel ->
+                val hr = ((9 + rel) % 24 + 24) % 24
+                val trough = kotlin.math.exp(-((rel - 14.0) / 11.0) * ((rel - 14.0) / 11.0))
+                val postDrop = if (rel > 12) minOf(1.0, (rel - 12.0) / 14.0) * 5.2 else 0.0
+                val pres = 1020.0 - 22.8 * trough + if (rel < 0) -rel * 0.35 else if (rel > 22) (rel - 22) * 0.25 else 0.0
+                val t = 6.2 - cos((hr - 3) / 24.0 * PI * 2.0) * 2.1 + 1.8 * kotlin.math.exp(-((rel - 8.0) / 9.0) * ((rel - 8.0) / 9.0)) - postDrop
+                val cloud = (72 + 28 * trough - if (rel > 28) 55 * minOf(1.0, (rel - 28.0) / 18.0) else 0.0).roundToInt().coerceIn(10, 100)
+                val rain = if (rel in 4..19) (1.8 * kotlin.math.exp(-((rel - 12.0) / 4.2) * ((rel - 12.0) / 4.2))).coerceAtLeast(0.0) else 0.0
+                val wind = 9.0 + 18.0 * trough + if (rel in 12..26) 4.0 else 0.0
+                val gust = wind * (1.48 + 0.28 * trough)
+                HourlyPoint(
+                    tsUtc = rel * 3600L,
+                    label = hr.toString().padStart(2, '0'),
+                    tempC = t,
+                    yestC = t + 2.0,
+                    pressureHpa = pres,
+                    precipMm = rain,
+                    isForecast = rel > 0,
+                    rhPct = if (rain > 0.1) 92.0 else 76.0,
+                    dewPointC = t - if (rain > 0.1) 0.9 else 3.2,
+                    windKmh = wind,
+                    gustKmh = gust,
+                    cloudPct = cloud,
+                    relH = rel
+                )
+            }
+            val phasePts = (-48..48 step 3).map { rel ->
+                val trough = kotlin.math.exp(-((rel - 14.0) / 12.0) * ((rel - 14.0) / 12.0))
+                val postDrop = if (rel > 12) minOf(1.0, (rel - 12.0) / 16.0) * 5.0 else 0.0
+                PhasePoint(
+                    relH = rel,
+                    tempC = 6.2 + sin(rel * 0.15) * 1.8 - postDrop,
+                    pressureHpa = 1020.0 - 22.0 * trough + if (rel > 24) (rel - 24) * 0.2 else 0.0,
+                    isForecast = rel > 0
+                )
+            }
+            val cloud = (0 until 72).map { i ->
+                CloudDot(tempC = 5.5 + sin(i * 0.7) * 4.5 + cos(i * 0.3) * 2.0, pressureHpa = 1013.0 + cos(i * 0.5) * 13.0)
+            }
+            return HistoryPayload(
+                schemaVersion = SUPPORTED_SCHEMA_VERSION,
+                window = window,
+                points24h = snap.curve24h,
+                bars = emptyList(),
+                summary = snap.summary24h.copy(phaseRefTempC = 6.0, phaseRefPresHpa = 1013.25),
+                frontPoints = frontPts,
+                phasePoints = phasePts,
+                phaseCloud = cloud,
+                synopticBannerText = "APPROACHING TROUGH · MIN 997 HPA +14H · RAIN +4H",
+                synopticBannerTone = "alert"
+            )
         }
         val fDays = listOf(
             ForecastDay("2026-12-26", "TOD", 61, "RAIN", 6.2, 11.4, 5.2, 85, 38.0),
@@ -541,47 +775,80 @@ object DemoWeatherFactory {
             val bars = fDays.map {
                 DailyBar(it.dayKey, it.label, it.tempMin, ((it.tempMin ?: 0.0) + (it.tempMax ?: 0.0)) * 0.5, it.tempMax, it.precipMm)
             }
+            val ribbon = (-48..168 step 3).map { relH ->
+                val d = relH / 24.0
+                val t1 = kotlin.math.exp(-((relH - 14.0) / 12.0) * ((relH - 14.0) / 12.0))
+                val t2 = kotlin.math.exp(-((d - 5.1) / 0.7) * ((d - 5.1) / 0.7))
+                val t = 6.2 + sin(d * 1.15) * 3.8 - 4.2 * kotlin.math.exp(-((d - 4.3) / 1.1) * ((d - 4.3) / 1.1)) - cos(((9 + relH) - 3) / 24.0 * PI * 2.0) * 1.7
+                val pr = (if (t1 > 0.45) t1 * 2.2 else 0.0) + (if (t2 > 0.5) t2 * 2.8 else 0.0)
+                RibbonPoint(
+                    relH = relH,
+                    tempC = t,
+                    dewPointC = t - if (pr > 0.2) 1.0 else 3.2,
+                    pressureHpa = 1018.0 - 21.0 * t1 + 11.0 * kotlin.math.exp(-((d - 2.6) / 1.1) * ((d - 2.6) / 1.1)) - 17.0 * t2,
+                    precipMm = pr,
+                    gustKmh = 14.0 + 26.0 * t1 + 32.0 * t2,
+                    isForecast = relH > 0
+                )
+            }
             return HistoryPayload(
                 schemaVersion = SUPPORTED_SCHEMA_VERSION,
                 window = window,
                 points24h = emptyList(),
                 bars = bars,
                 forecastDays = fDays,
+                ribbon3h = ribbon,
                 summary = HistorySummary(
                     hiC = 11.4, loC = -2.4, meanC = 4.6, precipSumMm = 17.8, gustMaxKmh = 52.0,
                     hdd18 = 94, cdd24 = 0, frostDays = 1,
                     hiLabel = "TOD", loLabel = "WED", wettestLabel = "THU", wettestMm = 8.4,
-                    windiestLabel = "THU", wetDays = 3
+                    windiestLabel = "THU", wetDays = 3,
+                    ref30dP10C = 1.0, ref30dP90C = 9.0
                 )
             )
         }
 
-        val count = if (window == HistoryWindow.D30) 30 else 26
+        val count = if (window == HistoryWindow.D30) 30 else 365
+        var cumP = 0.0
+        val matrix = if (window == HistoryWindow.D30) {
+            (0 until 30).map { d ->
+                val base = when {
+                    d < 7 -> 8.4
+                    d < 14 -> 5.2
+                    d < 20 -> 7.1
+                    d < 26 -> -1.6
+                    else -> 5.2
+                }
+                val dtr = if (d in 7..13) 6.2 else if (d in 20..25) 3.8 else 1.8
+                (0 until 24).map { hr -> base - cos((hr - 3) / 24.0 * PI * 2.0) * (dtr * 0.55) }
+            }
+        } else emptyList()
+
         val bars = (0 until count).map { i ->
-            val seasonal = if (window == HistoryWindow.Y1) cos(((i - 13) / 26.0) * PI * 2.0) * 11.0 else 0.0
-            val front = sin(i * 0.65) * 3.1 + cos(i * 0.27) * 1.4
-            val lo = 6.5 + seasonal + front
-            val hi = lo + 5.2 + ((i * 7) % 4) * 0.9
-            val prcp = if ((i * 5) % 3 == 0) 2.2 + ((i * 3) % 6) * 1.1 else 0.0
+            val norm = if (window == HistoryWindow.Y1) 10.6 - 9.2 * cos(((i - 15) / 365.25) * PI * 2.0) else 5.8 - i * 0.06
+            val syn = sin(i * 0.52) * 3.0 + cos(i * 0.19) * 1.6
+            val dtr = if (window == HistoryWindow.D30 && i in 7..13) 6.2 else 4.2
+            val mean = norm + syn
+            val lo = mean - dtr * 0.5
+            val hi = mean + dtr * 0.5
+            val prcp = if ((i * 5) % 4 == 0) 1.8 + ((i * 3) % 5) * 1.1 else 0.0
+            cumP += prcp
             DailyBar(
-                dayKey = "2026-${(i % 12 + 1).toString().padStart(2, '0')}-${(i % 28 + 1).toString().padStart(2, '0')}",
+                dayKey = "2026-${((i / 30) % 12 + 1).toString().padStart(2, '0')}-${(i % 28 + 1).toString().padStart(2, '0')}",
                 label = if (window == HistoryWindow.D30) (i + 1).toString() else ((i * 12) / count + 1).toString().padStart(2, '0'),
                 tempMin = lo,
-                tempMean = (lo + hi) * 0.5,
+                tempMean = mean,
                 tempMax = hi,
-                precipMm = prcp
+                precipMm = prcp,
+                normC = norm,
+                anomC = mean - norm,
+                cumPrecipMm = cumP
             )
         }
         val diurnal = (0 until 24).map { h ->
             val wave = sin(((h - 8) / 24.0) * PI * 2.0)
             val mean = 8.2 + wave * 3.4
-            DiurnalHour(
-                hour = h,
-                p10C = mean - 3.0,
-                meanC = mean,
-                p90C = mean + 3.2,
-                todayC = if (h <= 15) 10.6 + wave * 2.7 else null
-            )
+            DiurnalHour(hour = h, p10C = mean - 3.0, meanC = mean, p90C = mean + 3.2, todayC = if (h <= 15) 10.6 + wave * 2.7 else null)
         }
         val months = listOf("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
         val mPrcpVals = listOf(48.0, 39.0, 44.0, 52.0, 61.0, 74.0, 68.0, 86.0, 58.0, 64.0, 72.0, 55.0)
@@ -599,6 +866,8 @@ object DemoWeatherFactory {
             bars = bars,
             diurnal30d = if (window == HistoryWindow.D30) diurnal else emptyList(),
             monthlyPrecip = if (window == HistoryWindow.Y1) monthly else emptyList(),
+            matrix30x24 = matrix,
+            regimeStats = if (window == HistoryWindow.D30) RegimeStats(4, 0, 68, 27, 5, 3.4) else null,
             summary = HistorySummary(
                 hiC = hi,
                 loC = lo,
@@ -614,7 +883,8 @@ object DemoWeatherFactory {
                 wettestMm = if (window == HistoryWindow.Y1) 86.0 else 0.0,
                 wetDays = if (window == HistoryWindow.Y1) 128 else 11,
                 pressureMin = 989.0,
-                pressureMax = 1031.0
+                pressureMax = 1031.0,
+                normSigmaC = 3.2
             )
         )
     }

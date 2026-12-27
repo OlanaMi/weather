@@ -94,7 +94,8 @@ class DioramaCompositor(private val viewBearingDeg: Float = 0f) {
             stale = snap.staleOverride,
             tempC = snap.tempC.toFloat(),
             gustKmh = snap.gustKmh.toFloat(),
-            windDeg = snap.windDeg
+            windDeg = snap.windDeg,
+            month = snap.localMonth
         )
     }
 

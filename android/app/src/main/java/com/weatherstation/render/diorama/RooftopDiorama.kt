@@ -33,7 +33,14 @@ class RooftopDiorama : DioramaScene {
             shelterBounds = Rect(shedRight - 2, groundY - 46, shedRight + 28, groundY),
             heroHudRect = Rect(14, 12, 270, 96),
             clockHudRect = Rect(width - 210, 12, width - 14, 96),
-            actorStyle = ActorStyle.WORKER
+            actorStyle = ActorStyle.WORKER,
+            petRoamMinX = 104,
+            petRoamMaxX = 548,
+            birdPerches = listOf(
+                Point(186, groundY - 56),
+                Point(74, groundY - 20),
+                Point(540, groundY - 12)
+            )
         )
     }
 

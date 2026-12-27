@@ -20,7 +20,8 @@ class WeatherDreamService : DreamService() {
 
     private var stationView: WeatherStationView? = null
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val ioPool = Executors.newSingleThreadExecutor()
+    private val ioPool = Executors.newFixedThreadPool(3)
+    private val inFlightHistory = java.util.Collections.synchronizedSet(HashSet<HistoryWindow>())
     private var serverUrl: String = ""
 
     private val pollRunnable = object : Runnable {
@@ -83,10 +84,15 @@ class WeatherDreamService : DreamService() {
     private fun fetchHistory(window: HistoryWindow) {
         val url = serverUrl
         if (url.isBlank()) return
+        if (!inFlightHistory.add(window)) return
         ioPool.execute {
-            val res = WeatherClient.fetchHistory(url, window)
-            if (res is FetchResult.Ok) {
-                mainHandler.post { stationView?.putHistory(res.value) }
+            try {
+                val res = WeatherClient.fetchHistory(url, window)
+                if (res is FetchResult.Ok) {
+                    mainHandler.post { stationView?.putHistory(res.value) }
+                }
+            } finally {
+                inFlightHistory.remove(window)
             }
         }
     }
