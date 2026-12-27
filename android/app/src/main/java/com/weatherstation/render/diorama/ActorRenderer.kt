@@ -420,7 +420,7 @@ class DioramaActorDirector {
         if (storming) {
             actorTask = ActorTask.SHELTER
             actorTargetX = (layout.shelterBounds!!.left + 14).toFloat()
-            moveActorToward(actorTargetX, 34f, dt)
+            moveActorToward(actorTargetX, 18f, dt)
             return
         }
         if (actorTask == ActorTask.SHELTER) {
@@ -458,13 +458,13 @@ class DioramaActorDirector {
                 }
             }
             ActorTask.WALK_TO_TARGET -> {
-                if (moveActorToward(actorTargetX, 26f, dt)) {
+                if (moveActorToward(actorTargetX, 13f, dt)) {
                     actorTask = ActorTask.IDLE
                     actorTimer = 4.0f + rng.nextFloat() * 4.5f
                 }
             }
             ActorTask.WALK_TO_PARK_MUG -> {
-                if (moveActorToward(actorTargetX, 27f, dt)) {
+                if (moveActorToward(actorTargetX, 13.5f, dt)) {
                     if (actorTargetPerchIdx in layout.catPerches.indices) {
                         actorFacingRight = layout.catPerches[actorTargetPerchIdx].point.x >= actorX
                         parkedMugPerchIdx = actorTargetPerchIdx
@@ -483,7 +483,7 @@ class DioramaActorDirector {
                 }
             }
             ActorTask.WALK_TO_PICKUP_MUG -> {
-                if (moveActorToward(actorTargetX, 28f, dt)) {
+                if (moveActorToward(actorTargetX, 14f, dt)) {
                     if (actorTargetPerchIdx in layout.catPerches.indices) {
                         actorFacingRight = layout.catPerches[actorTargetPerchIdx].point.x >= actorX
                     }
@@ -950,7 +950,7 @@ object ActorRenderer {
         val bodyRows: List<String>
         val yPad: Int
         if (walking) {
-            val step = (state.animTimeSec * 7.5f).toInt() % 4
+            val step = (state.animTimeSec * 4.0f).toInt() % 4
             when (step) {
                 0 -> { bodyRows = BODY_WALK_0; yPad = 1 }
                 2 -> { bodyRows = BODY_WALK_2; yPad = 1 }
