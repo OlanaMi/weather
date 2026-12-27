@@ -15,6 +15,7 @@ import kotlin.math.sin
 class RooftopDiorama : DioramaScene {
     override val id: String = "rooftop"
     override val displayName: String = "Rooftop"
+    override val defaultBackdrop: DioramaBackdrop = DioramaBackdrop.SKYLINE
 
     override fun createLayout(width: Int, height: Int): DioramaLayout {
         val groundY = height - 26
@@ -34,12 +35,18 @@ class RooftopDiorama : DioramaScene {
             heroHudRect = Rect(14, 12, 270, 96),
             clockHudRect = Rect(width - 210, 12, width - 14, 96),
             actorStyle = ActorStyle.WORKER,
-            petRoamMinX = 104,
+            actorRoamMinX = 98,
+            actorRoamMaxX = 532,
+            petRoamMinX = 94,
             petRoamMaxX = 548,
+            catPerches = listOf(
+                CatPerch(Point(74, groundY - 20), jumpFromX = 98, mugOffsetX = 10, canParkMug = true),
+                CatPerch(Point(162, groundY - 10), jumpFromX = 144, mugOffsetX = -5, canParkMug = true)
+            ),
             birdPerches = listOf(
-                Point(186, groundY - 56),
-                Point(74, groundY - 20),
-                Point(540, groundY - 12)
+                BirdPerch(Point(186, groundY - 56), treeBaseX = null),
+                BirdPerch(Point(74, groundY - 20), treeBaseX = null),
+                BirdPerch(Point(540, groundY - 12), treeBaseX = null)
             )
         )
     }
@@ -50,63 +57,7 @@ class RooftopDiorama : DioramaScene {
         layout: DioramaLayout,
         state: SceneState
     ) {
-        val far = palette.colorAt(WeatherPalettes.HORIZON_FAR)
-        val mid = PixelBuffer.blendColor(far, palette.colorAt(WeatherPalettes.STRUCT_DARK), 0.45f)
-        val win = palette.colorAt(WeatherPalettes.STRUCT_MID)
-        val lit = palette.colorAt(WeatherPalettes.GLOW_EDGE)
-        val g = layout.groundY
-        val duskOrNight = state.isNight || state.sunFrac < 0.10f || state.sunFrac > 0.90f
-
-        // Far background tower silhouettes
-        var bx = 12
-        var bi = 0
-        while (bx < layout.width) {
-            val bw = 34 + (bi * 19) % 26
-            val bh = 36 + (bi * 29) % 58
-            buf.fillRect(bx, g - bh, bw - 3, bh, far)
-            if (bi == 2) {
-                // Radio mast + blinking aviation beacon
-                val mx = bx + bw / 2
-                buf.fillRect(mx, g - bh - 24, 1, 24, far)
-                if ((state.animTimeSec * 1.1f).toInt() % 2 == 0) {
-                    buf.fillRect(mx - 1, g - bh - 25, 3, 3, palette.colorAt(WeatherPalettes.ALERT))
-                }
-            }
-            bx += bw + 14
-            bi++
-        }
-
-        // Closer mid skyline with water tower & warm window grids
-        var x = 0
-        var idx = 0
-        while (x < layout.width) {
-            val bw = 28 + (idx * 17) % 24
-            val bh = 22 + (idx * 23) % 44
-            buf.fillRect(x, g - bh, bw - 2, bh, mid)
-            if (idx == 9) {
-                // Classic rooftop water tower silhouette
-                val wx = x + 6
-                val wy = g - bh - 16
-                buf.fillRect(wx + 2, wy + 10, 2, 6, mid)
-                buf.fillRect(wx + 12, wy + 10, 2, 6, mid)
-                buf.fillRect(wx, wy + 2, 16, 8, mid)
-                buf.fillRect(wx + 3, wy - 2, 10, 4, mid)
-            }
-            if (duskOrNight && idx % 2 == 0) {
-                var wy = g - bh + 6
-                while (wy < g - 8) {
-                    var wx = x + 4
-                    while (wx < x + bw - 8) {
-                        if ((wx + wy + idx) % 5 == 0) buf.fillRect(wx, wy, 2, 2, lit)
-                        else if ((wx + wy) % 3 == 0) buf.fillRect(wx, wy, 2, 2, win)
-                        wx += 6
-                    }
-                    wy += 8
-                }
-            }
-            x += bw
-            idx++
-        }
+        HorizonRenderer.draw(buf, palette, layout, state, defaultBackdrop)
     }
 
     override fun drawMidground(
@@ -157,6 +108,14 @@ class RooftopDiorama : DioramaScene {
             buf.fillRect(64, ly, 20, 1, stMd)
         }
         buf.blendRect(56, g, 36, 3, outline, 0.28f)
+
+        // Small rooftop supply crate beside shed (cat perch / tea-mug spot, x=152..172, top g-10)
+        buf.fillRect(152, g - 10, 20, 10, outline)
+        buf.fillRect(153, g - 9, 18, 8, stDk)
+        buf.fillRect(153, g - 10, 18, 2, if (frosty) snow else stLt)
+        buf.fillRect(154, g - 5, 16, 1, stMd)
+        buf.drawLine(154, g - 8, 169, g - 2, stMd)
+        buf.blendRect(151, g, 22, 3, outline, 0.28f)
 
         // Workshop rooftop shed (x=178..290)
         val sx = 178

@@ -343,10 +343,19 @@ object AtmosphereRenderer {
             drawPrecipLayer(buf, palette, layout, state, isFront = true, scene = scene)
         }
 
-        // Gust-driven fluttering leaves
-        if ((state.gustKmh >= 22f || abs(state.windX) >= 24f) && state.precipKind != PrecipKind.SNOW) {
-            val leafCol1 = palette.colorAt(WeatherPalettes.NATURE_LIGHT)
-            val leafCol2 = palette.colorAt(WeatherPalettes.GLOW_EDGE)
+        // Gust-driven fluttering leaves (Apr-Nov only so winter has no "butterflies")
+        if (state.month in 4..11 &&
+            (state.gustKmh >= 26f || abs(state.windX) >= 28f) &&
+            state.precipKind != PrecipKind.SNOW
+        ) {
+            val isAutumn = state.month in 10..11
+            val isDayPal = palette.id == WeatherPalettes.WORKSHOP_DAY.id
+            val leafCol1 = if (isAutumn) palette.colorAt(WeatherPalettes.GLOW_EDGE) else palette.colorAt(WeatherPalettes.NATURE_MID)
+            val leafCol2 = if (isAutumn) {
+                if (isDayPal && !state.isNight) rgb(0xC89448) else palette.colorAt(WeatherPalettes.GLOW_CORE)
+            } else {
+                palette.colorAt(WeatherPalettes.NATURE_LIGHT)
+            }
             val w = layout.width
             val h = layout.groundY
             val speed = if (abs(state.windX) >= 10f) state.windX * 1.1f else 32f

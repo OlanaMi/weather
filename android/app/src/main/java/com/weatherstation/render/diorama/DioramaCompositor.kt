@@ -21,6 +21,7 @@ class DioramaCompositor(private val viewBearingDeg: Float = 0f) {
     private var cachedH: Int = -1
     private var cachedLayout: DioramaLayout? = null
     private val litColors = IntArray(WeatherPalettes.SLOT_COUNT)
+    private val actorDirector = DioramaActorDirector()
 
     private fun illuminatePalette(palette: WeatherPalette, state: SceneState): WeatherPalette {
         if (palette.id != WeatherPalettes.WORKSHOP_DAY.id || state.isNight) return palette
@@ -105,7 +106,8 @@ class DioramaCompositor(private val viewBearingDeg: Float = 0f) {
         scene: DioramaScene,
         snap: WeatherSnapshot,
         height: Int,
-        animTimeSec: Float
+        animTimeSec: Float,
+        backdrop: DioramaBackdrop? = null
     ) {
         val layout = layoutFor(scene, buf.width, height)
         val state = buildSceneState(snap, animTimeSec)
@@ -117,16 +119,22 @@ class DioramaCompositor(private val viewBearingDeg: Float = 0f) {
             AtmosphereRenderer.drawSkyAndCelestials(buf, litPalette, layout, state)
             // 2. Back clouds
             AtmosphereRenderer.drawBackClouds(buf, litPalette, layout, state)
-            // 3. Horizon silhouette
-            scene.drawHorizon(buf, litPalette, layout, state)
+            // 3. Horizon backdrop (daily midnight rotation unless explicitly overridden)
+            HorizonRenderer.draw(
+                buf,
+                litPalette,
+                layout,
+                state,
+                backdrop ?: DioramaBackdrop.forLocalDay(snap.todayLabel, snap.generatedTsUtc)
+            )
             // 4. Back precipitation layer
             AtmosphereRenderer.drawBackParticles(buf, litPalette, layout, state)
             // 5. Primary midground
             scene.drawMidground(buf, litPalette, layout, state)
             // 6. Shared station hardware props
             InstrumentProps.draw(buf, litPalette, layout, state)
-            // 7. Shared reactive actors
-            ActorRenderer.draw(buf, litPalette, layout, state)
+            // 7. Shared reactive actors & cross-entity interactions
+            actorDirector.draw(buf, litPalette, layout, state)
             // 8. Foreground shelter/overhang mask
             scene.drawForeground(buf, litPalette, layout, state)
             // 9. Front precipitation + splashes + fog

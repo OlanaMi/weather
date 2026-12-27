@@ -12,6 +12,15 @@ data class SurfaceHit(val y: Int, val kind: SurfaceKind)
 
 data class Point(val x: Int, val y: Int)
 
+data class BirdPerch(val point: Point, val treeBaseX: Int? = null)
+
+data class CatPerch(
+    val point: Point,
+    val jumpFromX: Int,
+    val mugOffsetX: Int = 8,
+    val canParkMug: Boolean = true
+)
+
 data class Rect(val left: Int, val top: Int, val right: Int, val bottom: Int) {
     fun contains(x: Int, y: Int): Boolean = x in left until right && y in top until bottom
     fun width(): Int = (right - left).coerceAtLeast(0)
@@ -59,9 +68,12 @@ data class DioramaLayout(
     val heroHudRect: Rect,
     val clockHudRect: Rect,
     val actorStyle: ActorStyle = ActorStyle.WORKER,
+    val actorRoamMinX: Int = 140,
+    val actorRoamMaxX: Int = 520,
     val petRoamMinX: Int = 96,
     val petRoamMaxX: Int = 544,
-    val birdPerches: List<Point> = emptyList()
+    val birdPerches: List<BirdPerch> = emptyList(),
+    val catPerches: List<CatPerch> = emptyList()
 )
 
 /**
@@ -71,6 +83,7 @@ data class DioramaLayout(
 interface DioramaScene {
     val id: String
     val displayName: String
+    val defaultBackdrop: DioramaBackdrop
 
     fun createLayout(width: Int, height: Int): DioramaLayout
     fun drawHorizon(buf: PixelBuffer, palette: WeatherPalette, layout: DioramaLayout, state: SceneState)

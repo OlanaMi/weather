@@ -6,6 +6,9 @@ import com.weatherstation.render.WeatherPalettes
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Calendar
+import java.util.Locale
+import java.util.TimeZone
 
 class DioramaContractTest {
     private val heights = listOf(224, 264, 344) // corresponding to 640x360, 640x400, 640x480 Split views
@@ -55,5 +58,61 @@ class DioramaContractTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun `every horizon backdrop renders cleanly on every scene without clip bleed`() {
+        val compositor = DioramaCompositor()
+        val snap = DemoWeatherFactory.snapshot()
+        val times = listOf(
+            snap.copy(sunFrac = 0.45f, isNight = false, cloudPct = 20),
+            snap.copy(sunFrac = 0.08f, isNight = false, cloudPct = 25),
+            snap.copy(sunFrac = 0.5f, isNight = true, cloudPct = 15)
+        )
+        for (scene in DioramaRegistry.ALL) {
+            for (bg in DioramaBackdrop.values()) {
+                for ((i, reg) in times.withIndex()) {
+                    val buf = PixelBuffer(640, 264 + 136)
+                    buf.clear(0x11223344)
+                    compositor.render(buf, WeatherPalettes.WORKSHOP_DAY, scene, reg, 264, 5.0f + i * 2f, bg)
+                    assertTrue(
+                        "${scene.id}/${bg.id} must not bleed past clip height",
+                        buf.getPixel(320, 274) == 0x11223344
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `midnight daily backdrop rotation is deterministic and switches every day`() {
+        val ts2026 = 1798365600L // 2026-12-27
+        val d27a = DioramaBackdrop.forLocalDay("DEC 27", ts2026)
+        val d27b = DioramaBackdrop.forLocalDay("DEC 27", ts2026)
+        assertTrue(d27a == d27b)
+
+        val d28 = DioramaBackdrop.forLocalDay("DEC 28", ts2026)
+        assertFalse("consecutive days must differ", d27a == d28)
+
+        val dec31 = DioramaBackdrop.forLocalDay("DEC 31", ts2026)
+        val jan01 = DioramaBackdrop.forLocalDay("JAN 01", ts2026 + 5 * 86400L)
+        assertFalse("year boundary must differ", dec31 == jan01)
+
+        val months = listOf("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
+        val seen = mutableSetOf<DioramaBackdrop>()
+        for (offset in 0 until 28) {
+            val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+                timeInMillis = (ts2026 + offset * 86400L) * 1000L
+            }
+            val label = String.format(
+                Locale.US,
+                "%s %02d",
+                months[cal.get(Calendar.MONTH)],
+                cal.get(Calendar.DAY_OF_MONTH)
+            )
+            seen.add(DioramaBackdrop.forLocalDay(label, cal.timeInMillis / 1000L))
+        }
+        val expected = DioramaBackdrop.values().size
+        assertTrue("expected all $expected backdrops over 4 weeks, got $seen", seen.size == expected)
     }
 }

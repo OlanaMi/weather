@@ -16,6 +16,7 @@ import kotlin.math.sin
 class GardenDiorama : DioramaScene {
     override val id: String = "garden"
     override val displayName: String = "Garden"
+    override val defaultBackdrop: DioramaBackdrop = DioramaBackdrop.VILLAGE
 
     override fun createLayout(width: Int, height: Int): DioramaLayout {
         val groundY = height - 24
@@ -33,13 +34,19 @@ class GardenDiorama : DioramaScene {
             heroHudRect = Rect(14, 12, 270, 96),
             clockHudRect = Rect(width - 210, 12, width - 14, 96),
             actorStyle = ActorStyle.GARDENER,
-            petRoamMinX = 126,
-            petRoamMaxX = 552,
+            actorRoamMinX = 172,
+            actorRoamMaxX = 530,
+            petRoamMinX = 112,
+            petRoamMaxX = 556,
+            catPerches = listOf(
+                CatPerch(Point(152, groundY - 11), jumpFromX = 172, mugOffsetX = 8, canParkMug = true),
+                CatPerch(Point(545, groundY - 9), jumpFromX = 530, mugOffsetX = -2, canParkMug = true)
+            ),
             birdPerches = listOf(
-                Point(578, groundY - 53),
-                Point(118, groundY - 53),
-                Point(418, groundY - 21),
-                Point(58, groundY - 53)
+                BirdPerch(Point(578, groundY - 53), treeBaseX = 570),
+                BirdPerch(Point(118, groundY - 53), treeBaseX = 118),
+                BirdPerch(Point(418, groundY - 21), treeBaseX = null),
+                BirdPerch(Point(58, groundY - 53), treeBaseX = 58)
             )
         )
     }
@@ -50,15 +57,7 @@ class GardenDiorama : DioramaScene {
         layout: DioramaLayout,
         state: SceneState
     ) {
-        val far = palette.colorAt(WeatherPalettes.HORIZON_FAR)
-        val nDk = palette.colorAt(WeatherPalettes.NATURE_DARK)
-        val g = layout.groundY
-        for (x in 0 until layout.width) {
-            val hillFar = 28 + (sin(x * 0.009) * 14.0 + sin(x * 0.019 + 1.1) * 7.0).roundToInt()
-            buf.fillRect(x, g - hillFar, 1, hillFar, far)
-            val treeline = 13 + (sin(x * 0.055) * 4.0 + sin(x * 0.14 + 0.7) * 2.0).roundToInt()
-            buf.fillRect(x, g - treeline, 1, treeline, nDk)
-        }
+        HorizonRenderer.draw(buf, palette, layout, state, defaultBackdrop)
     }
 
     override fun drawMidground(
@@ -122,11 +121,13 @@ class GardenDiorama : DioramaScene {
         buf.fillRect(8, g - 10, 166, 2, stMd)
         buf.fillRect(320, g - 10, w - 328, 2, stMd)
 
-        // Ground shadows under trees, greenhouse, and birdbath
+        // Ground shadows under trees, greenhouse, bench, stump, and birdbath
         buf.blendRect(40, g, 38, 3, outline, 0.28f)
         buf.blendRect(102, g, 34, 3, outline, 0.28f)
+        buf.blendRect(138, g, 28, 3, outline, 0.28f)
         buf.blendRect(178, g, 114, 4, outline, 0.30f)
         buf.blendRect(394, g, 28, 3, outline, 0.28f)
+        buf.blendRect(537, g, 17, 3, outline, 0.28f)
         buf.blendRect(544, g, 54, 4, outline, 0.28f)
 
         // Wind-swaying trees
@@ -142,6 +143,22 @@ class GardenDiorama : DioramaScene {
             buf.setPixel(523, g - 6, palette.colorAt(WeatherPalettes.SUN))
             buf.setPixel(527, g - 4, palette.colorAt(WeatherPalettes.ALERT))
         }
+
+        // Wooden garden bench (cat perch / tea-mug spot, x=138..166, seat top g-11)
+        val bark = barkColors(palette, state.isNight)
+        buf.fillRect(140, g - 8, 3, 8, bark.dk)
+        buf.fillRect(161, g - 8, 3, 8, bark.dk)
+        buf.fillRect(138, g - 11, 28, 3, bark.md)
+        buf.fillRect(138, g - 11, 28, 1, if (frosty || state.snowCover > 0.1f) snow else bark.hi)
+        buf.fillRect(138, g - 9, 28, 1, bark.dk)
+
+        // Cut tree stump next to oak (cat perch / tea-mug spot, x=538..552, top g-9)
+        buf.fillRect(538, g - 9, 14, 9, bark.dk)
+        buf.fillRect(540, g - 9, 8, 8, bark.md)
+        buf.fillRect(537, g - 1, 2, 1, bark.dk)
+        buf.fillRect(552, g - 1, 2, 1, bark.dk)
+        buf.fillRect(538, g - 9, 14, 2, if (frosty || state.snowCover > 0.1f) snow else bark.hi)
+        buf.fillRect(540, g - 9, 10, 1, if (frosty || state.snowCover > 0.1f) snow else palette.colorAt(WeatherPalettes.TEXT))
 
         // Real glass A-frame greenhouse (x=178..288)
         drawGreenhouse(buf, 178, g, 110, 56, palette, warmLit, state.snowCover > 0.1f, frosty)
