@@ -239,8 +239,8 @@ class DetailViewRenderer {
             bars = history?.bars ?: emptyList(),
             summary = history?.summary,
             palette = palette,
-            title = "30D RANGE VS 1ST-HARMONIC NORMAL",
-            showStripe = true,
+            title = "30D TEMP RANGE",
+            showStripe = false,
             showSigmaBand = false
         )
 

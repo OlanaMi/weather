@@ -558,7 +558,19 @@ object ChartRenderer {
         val alert = palette.colorAt(WeatherPalettes.ALERT)
         val softAlert = blendColor(cardBg, alert, 0.78f)
 
-        BitmapFonts.drawText(buf, "BARO × TEMP PHASE", x + 7, y + 5, text)
+        BitmapFonts.drawText(buf, "BARO/TEMP", x + 7, y + 5, text)
+        val fcLbl = "+48H"
+        val pastLbl = "-48H"
+        val fcLblW = BitmapFonts.measure(fcLbl)
+        val pastLblW = BitmapFonts.measure(pastLbl)
+        val fcTextRight = x + w - 7
+        val fcSwatchX = fcTextRight - fcLblW - 7
+        val pastTextRight = fcSwatchX - 6
+        val pastSwatchX = pastTextRight - pastLblW - 7
+        buf.fillRect(pastSwatchX, y + 7, 5, 2, pastCol)
+        BitmapFonts.drawText(buf, pastLbl, pastTextRight, y + 5, dim, align = BitmapFonts.Align.RIGHT)
+        buf.fillRect(fcSwatchX, y + 7, 5, 2, fcCol)
+        BitmapFonts.drawText(buf, fcLbl, fcTextRight, y + 5, dim, align = BitmapFonts.Align.RIGHT)
         val qx0 = x + 27
         val qy0 = y + 19
         val qw = (w - 36).coerceAtLeast(40)
@@ -600,20 +612,49 @@ object ChartRenderer {
         }
 
         if (phasePoints.size >= 2) {
+            val pastSegIndices = mutableListOf<Int>()
+            val fcSegIndices = mutableListOf<Int>()
             for (i in 0 until phasePoints.lastIndex) {
+                if (!phasePoints[i + 1].isForecast) pastSegIndices.add(i) else fcSegIndices.add(i)
+            }
+
+            // Pass 1: Continuous age-graded past trail (-48h -> NOW)
+            val pastDenom = (pastSegIndices.size - 1).coerceAtLeast(1).toFloat()
+            for ((k, i) in pastSegIndices.withIndex()) {
+                val frac = k.toFloat() / pastDenom
+                val col = blendColor(cardBg, pastCol, 0.42f + 0.58f * frac)
                 val a = phasePoints[i]
                 val b = phasePoints[i + 1]
                 val ax = tX(a.tempC)
                 val ay = pY(a.pressureHpa)
                 val bx = tX(b.tempC)
                 val by = pY(b.pressureHpa)
-                if (!b.isForecast) {
-                    buf.drawLine(ax, ay, bx, by, pastCol)
-                    buf.drawLine(ax, ay + 1, bx, by + 1, pastCol)
-                } else if (i % 2 == 0) {
-                    buf.drawLine(ax, ay, bx, by, fcCol)
+                buf.drawLine(ax, ay, bx, by, col)
+                if (frac >= 0.5f) {
+                    buf.drawLine(ax, ay + 1, bx, by + 1, col)
                 }
             }
+
+            // Pass 2: Continuous 1px forecast polyline (NOW -> +48h)
+            val fcDenom = (fcSegIndices.size - 1).coerceAtLeast(1).toFloat()
+            for ((k, i) in fcSegIndices.withIndex()) {
+                val frac = k.toFloat() / fcDenom
+                val col = blendColor(cardBg, fcCol, 1.0f - 0.28f * frac)
+                val a = phasePoints[i]
+                val b = phasePoints[i + 1]
+                buf.drawLine(tX(a.tempC), pY(a.pressureHpa), tX(b.tempC), pY(b.pressureHpa), col)
+            }
+
+            // +48h endpoint marker
+            val lastPt = phasePoints.last()
+            if (lastPt.isForecast) {
+                val ex = tX(lastPt.tempC)
+                val ey = pY(lastPt.pressureHpa)
+                buf.fillRect(ex - 2, ey - 2, 5, 5, palette.colorAt(WeatherPalettes.OUTLINE))
+                buf.fillRect(ex - 1, ey - 1, 3, 3, fcCol)
+            }
+
+            // NOW marker drawn last so it always sits cleanly on top
             val nowPt = phasePoints.minByOrNull { abs(it.relH) }
             if (nowPt != null) {
                 val nx = tX(nowPt.tempC)
@@ -624,8 +665,8 @@ object ChartRenderer {
         } else {
             BitmapFonts.drawText(buf, "NO PHASE DATA", qx0 + qw / 2, qy0 + qh / 2 - 3, text, align = BitmapFonts.Align.CENTER)
         }
-        // Subtle legend ticks at bottom center
-        BitmapFonts.drawText(buf, "-48→+48H", (qx0 + qx1) / 2, qy1 + 4, dim, align = BitmapFonts.Align.CENTER)
+        // Label vertical dashed crosshair with 30D median temperature
+        BitmapFonts.drawText(buf, "MED ${refTempC.roundToInt()}°", (qx0 + qx1) / 2, qy1 + 4, dim, align = BitmapFonts.Align.CENTER)
     }
 
     /** Hybrid WEEK ribbon: 7 aligned day headers over continuous 3h Temp/Rain + 30D P10-P90 + MSLP/Gust wave. */
@@ -812,25 +853,49 @@ object ChartRenderer {
         val core = palette.colorAt(WeatherPalettes.GLOW_CORE)
         val hi = palette.colorAt(WeatherPalettes.GLOW_HI)
         val water = palette.colorAt(WeatherPalettes.WATER)
-        val precipCol = palette.colorAt(WeatherPalettes.PRECIP)
         val precipDim = palette.colorAt(WeatherPalettes.PRECIP_DIM)
         val alert = palette.colorAt(WeatherPalettes.ALERT)
+        val warmCol = if (palette.id == WeatherPalettes.WORKSHOP_DAY.id) core else hi
 
         BitmapFonts.drawText(buf, title, x + 8, y + 5, text)
         val hiLbl = summary?.hiC?.let { "HI ${it.roundToInt()}° ${summary.hiDate ?: ""}" } ?: ""
         val loLbl = summary?.loC?.let { "LO ${it.roundToInt()}° ${summary.loDate ?: ""}" } ?: ""
         val extStr = "$hiLbl  $loLbl".trim()
+        val extW = if (extStr.isNotEmpty()) BitmapFonts.measure(extStr) else 0
         if (extStr.isNotEmpty()) {
             BitmapFonts.drawText(buf, extStr, x + w - 8, y + 5, dim, align = BitmapFonts.Align.RIGHT)
         }
 
+        // Inline header key (NORM line / WARM bar / COLD bar)
+        val extLeft = if (extStr.isNotEmpty()) x + w - 8 - extW else x + w - 8
+        if (w >= 460) {
+            var lx = x + 8 + BitmapFonts.measure(title) + 12
+            val legEnd = lx + 120
+            if (legEnd < extLeft - 6) {
+                buf.fillRect(lx, y + 8, 7, 1, snow)
+                lx += 9
+                BitmapFonts.drawText(buf, "NORM", lx, y + 5, dim)
+                lx += BitmapFonts.measure("NORM") + 8
+
+                buf.fillRect(lx, y + 6, 5, 5, warmCol)
+                lx += 7
+                BitmapFonts.drawText(buf, "WARM", lx, y + 5, dim)
+                lx += BitmapFonts.measure("WARM") + 8
+
+                buf.fillRect(lx, y + 6, 5, 5, water)
+                lx += 7
+                BitmapFonts.drawText(buf, "COLD", lx, y + 5, dim)
+            }
+        }
+
         val padL = 32
         val padR = 10
-        val stripeH = if (showStripe) 10 else 0
+        val stripeH = if (showStripe) 7 else 0
+        val dateH = 11
         val px0 = x + padL
         val py0 = y + 18
         val pw = (w - padL - padR).coerceAtLeast(16)
-        val py1 = y + h - stripeH - 10
+        val py1 = y + h - stripeH - dateH - 3
         val ph = (py1 - py0).coerceAtLeast(24)
 
         if (bars.isEmpty()) {
@@ -852,8 +917,6 @@ object ChartRenderer {
         val isDense = bars.size > 60
         val bw = if (isDense) 1 else (pw / bars.size - 3).coerceIn(3, 14)
         val sigma = summary?.normSigmaC ?: 3.0
-        val maxP = (bars.maxOfOrNull { it.precipMm } ?: 0.0).coerceAtLeast(1.0)
-        val warmCol = if (palette.id == WeatherPalettes.WORKSHOP_DAY.id) core else hi
 
         // Optional ±1σ harmonic normal band behind whiskers
         if (showSigmaBand) {
@@ -867,7 +930,7 @@ object ChartRenderer {
             }
         }
 
-        // Daily bars / whiskers + normal line + anomaly stripe
+        // Daily bars / whiskers + normal line + compact anomaly stripe (no precip bars)
         var prevNx = 0
         var prevNy = 0
         var normStarted = false
@@ -878,10 +941,6 @@ object ChartRenderer {
             val hiVal = b.tempMax
             val anom = b.anomC ?: ((b.tempMean ?: 0.0) - (b.normC ?: 0.0))
 
-            if (!isDense && b.precipMm > 0.2) {
-                val phb = ((b.precipMm / maxP) * ph * 0.26).roundToInt().coerceAtLeast(2)
-                buf.fillRect(sx, py1 - phb, bw, phb, precipCol)
-            }
             if (lo != null && hiVal != null) {
                 val yH = tY(hiVal)
                 val yL = tY(lo)
@@ -893,7 +952,7 @@ object ChartRenderer {
                 buf.fillRect(sx, yH, bw, (yL - yH).coerceAtLeast(2), barCol)
             }
             val nm = b.normC
-            if (!isDense && nm != null) {
+            if (nm != null) {
                 val nx = sx + bw / 2
                 val ny = tY(nm)
                 if (normStarted) buf.drawLine(prevNx, prevNy, nx, ny, snow)
@@ -902,7 +961,7 @@ object ChartRenderer {
                 normStarted = true
             }
             if (showStripe) {
-                val sy = py1 + 4
+                val sy = py1 + 2
                 val sc = when {
                     anom >= 2.2 -> alert
                     anom >= 0.6 -> core
@@ -911,10 +970,59 @@ object ChartRenderer {
                     else -> hairline
                 }
                 val sw = if (isDense) 2 else (bw + 2)
-                buf.fillRect(sx, sy, sw, stripeH - 2, sc)
+                buf.fillRect(sx, sy, sw, 5, sc)
             }
         }
         buf.fillRect(px0, py1, pw + 1, 1, hairline)
+
+        // Explicit X-axis date ticks
+        val labelY = py1 + stripeH + 4
+        if (!isDense) {
+            val n = bars.size
+            val indices = linkedSetOf(0, n / 4, n / 2, (n * 3) / 4, n - 1).filter { it in bars.indices }
+            for ((pos, idx) in indices.withIndex()) {
+                val b = bars[idx]
+                val sx = px0 + (idx.toDouble() / maxOf(1, bars.lastIndex) * (pw - bw)).roundToInt()
+                val tx = sx + bw / 2
+                buf.fillRect(tx, py1 + 1, 1, 2, hairline)
+                val lbl = formatDayKeyShort(b.dayKey, b.label)
+                when (pos) {
+                    0 -> BitmapFonts.drawText(buf, lbl, px0, labelY, dim, align = BitmapFonts.Align.LEFT)
+                    indices.lastIndex -> BitmapFonts.drawText(buf, lbl, px0 + pw, labelY, dim, align = BitmapFonts.Align.RIGHT)
+                    else -> BitmapFonts.drawText(buf, lbl, tx, labelY, dim, align = BitmapFonts.Align.CENTER)
+                }
+            }
+        } else {
+            var lastMonth = ""
+            var lastLabelX = -100
+            for (i in bars.indices) {
+                val dk = bars[i].dayKey
+                val mm = if (dk.length >= 7) dk.substring(5, 7) else continue
+                if (i == 0 || mm != lastMonth) {
+                    lastMonth = mm
+                    val sx = px0 + (i.toDouble() / maxOf(1, bars.lastIndex) * (pw - bw)).roundToInt()
+                    val mLbl = monthAbbrev(dk) ?: continue
+                    if (sx - lastLabelX >= 26 && sx + BitmapFonts.measure(mLbl) <= px0 + pw + 2) {
+                        buf.fillRect(sx, py1 + 1, 1, 2, hairline)
+                        BitmapFonts.drawText(buf, mLbl, sx, labelY, dim, align = BitmapFonts.Align.LEFT)
+                        lastLabelX = sx
+                    }
+                }
+            }
+        }
+    }
+
+    private fun monthAbbrev(dayKey: String): String? {
+        if (dayKey.length < 7) return null
+        val m = dayKey.substring(5, 7).toIntOrNull() ?: return null
+        val months = arrayOf("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
+        return months.getOrNull(m - 1)
+    }
+
+    private fun formatDayKeyShort(dayKey: String, fallback: String): String {
+        val mLbl = monthAbbrev(dayKey)
+        val dd = if (dayKey.length >= 10) dayKey.substring(8, 10) else ""
+        return if (mLbl != null && dd.isNotEmpty()) "$mLbl $dd" else fallback
     }
 
     /** 30D x 24H Diurnal Thermal Fingerprint with crisp 0°C pixel contour. */
